@@ -1,5 +1,6 @@
 include(FetchContent)
 
+set(OGDF_ARCH "" CACHE STRING "" FORCE)
 FetchContent_Declare(ogdf
   SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ogdf"
   EXCLUDE_FROM_ALL)

@@ -23,21 +23,43 @@
 
 #include "program/settings.h"
 
+#include "ogdf/basic/Graph.h"
+#include "ogdf/basic/GraphAttributes.h"
 #include "ogdf/basic/GraphCopy.h"
+#include "ogdf/basic/Math.h"
 #include "ogdf/basic/simple_graph_alg.h"
 #include "ogdf/energybased/FMMMLayout.h"
+#include "ogdf/energybased/fmmm/FMMMOptions.h"
 #include "ogdf/energybased/fmmm/MAARPacking.h"
-#include "ogdf/energybased/FastMultipoleEmbedder.h"
 
 #include <cctype>
 #include <charconv>
-#include "ogdf/energybased/fmmm/FMMMOptions.h"
 
 #include <QFutureSynchronizer>
 #include <QtConcurrent>
 
 #include <ctime>
 #include <unordered_set>
+
+class GraphLayouter {
+public:
+    GraphLayouter(int graphLayoutQuality,
+                  bool useLinearLayout,
+                  double graphLayoutComponentSeparation,
+                  double aspectRatio = 1.333333,
+                  int layoutSeed = -1);
+    virtual ~GraphLayouter() = default;
+    virtual void init() = 0;
+    virtual void cancel() = 0;
+    virtual void run(ogdf::GraphAttributes &GA, const ogdf::EdgeArray<double> &edges) = 0;
+
+protected:
+    int m_graphLayoutQuality;
+    bool m_useLinearLayout;
+    double m_graphLayoutComponentSeparation;
+    double m_aspectRatio;
+    int m_layoutSeed;
+};
 
 GraphLayouter::GraphLayouter(int graphLayoutQuality, bool useLinearLayout,
                              double graphLayoutComponentSeparation, double aspectRatio,
@@ -126,6 +148,8 @@ GraphLayoutWorker::GraphLayoutWorker(int graphLayoutQuality, bool useLinearLayou
           m_graphLayoutComponentSeparation(graphLayoutComponentSeparation),
           m_aspectRatio(aspectRatio),
           m_layoutSeed(layoutSeed) {}
+
+GraphLayoutWorker::~GraphLayoutWorker() = default;
 
 // FIXME: move to settings
 static double getNodeLengthPerMegabase() {
@@ -593,11 +617,12 @@ GraphLayout GraphLayoutWorker::layoutGraph(const AssemblyGraph &graph) {
                                const ogdf::List<ogdf::node> &componentNodes) {
         ogdf::GraphCopy GC;
         ogdf::EdgeArray<double> cedgeLengths(GC);
-        ogdf::EdgeArray<ogdf::edge> auxCopy(G);
+        ogdf::NodeArray<ogdf::node> nodeCopy(G, nullptr);
+        ogdf::EdgeArray<ogdf::edge> edgeCopy(G, nullptr);
 
-        GC.createEmpty(G);
-
-        GC.initByNodes(componentNodes, auxCopy);
+        GC.setOriginalGraph(G);
+        GC.insert(componentNodes.begin(), componentNodes.end(),
+                  ogdf::filter_any_edge, nodeCopy, edgeCopy);
         ogdf::GraphAttributes cGA(GC, GA.attributes());
         for (ogdf::node v : GC.nodes) {
             cGA.x(v) = GA.x(GC.original(v));
