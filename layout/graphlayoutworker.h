@@ -22,33 +22,8 @@
 #include <QObject>
 #include <QFutureSynchronizer>
 
-namespace ogdf {
-    class Graph;
-    class GraphAttributes;
-    template<class T> class EdgeArray;
-}
-
 class AssemblyGraph;
-
-class GraphLayouter {
-public:
-    GraphLayouter(int graphLayoutQuality,
-                  bool useLinearLayout,
-                  double graphLayoutComponentSeparation,
-                  double aspectRatio = 1.333333,
-                  int layoutSeed = -1);
-    virtual ~GraphLayouter() {}
-    virtual void init() = 0;
-    virtual void cancel() = 0;
-    virtual void run(ogdf::GraphAttributes &GA, const ogdf::EdgeArray<double> &edges) = 0;
-
-protected:
-    int m_graphLayoutQuality;
-    bool m_useLinearLayout;
-    double m_graphLayoutComponentSeparation;
-    double m_aspectRatio;
-    int m_layoutSeed;
-};
+class GraphLayouter;
 
 class GraphLayoutWorker : public QObject {
     Q_OBJECT
@@ -59,7 +34,7 @@ public:
                       double graphLayoutComponentSeparation,
                       double aspectRatio = 1.333333,
                       int layoutSeed = -1);
-    ~GraphLayoutWorker() override = default;
+    ~GraphLayoutWorker() override;
 
     GraphLayout layoutGraph(const AssemblyGraph &graph);
 
