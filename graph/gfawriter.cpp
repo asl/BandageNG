@@ -228,13 +228,7 @@ namespace gfa {
         for (OrientedNode node : graph.canonical_nodes())
             out << getGfaSegmentLine(node, graph, graph.m_depthTag) << '\n';
 
-        QList<const DeBruijnEdge *> edgesToSave;
-        for (const DeBruijnEdge *edge : graph.m_deBruijnGraphEdges)
-            edgesToSave.push_back(edge);
-
-        std::sort(edgesToSave.begin(), edgesToSave.end(), DeBruijnEdge::compareEdgePointers);
-
-        for (const auto *edge: edgesToSave)
+        for (const DeBruijnEdge *edge : graph.sortedEdges())
             out << getGfaLinkLine(edge, graph) << '\n';
 
         std::string key;
@@ -259,17 +253,11 @@ namespace gfa {
                 out << getGfaSegmentLine(positive, graph, graph.m_depthTag) << '\n';
         }
 
-        QList<const DeBruijnEdge *> edgesToSave;
-        for (const DeBruijnEdge *edge : graph.m_deBruijnGraphEdges) {
+        for (const DeBruijnEdge *edge : graph.sortedEdges()) {
             if (edge->getStartingNode().thisNodeOrReverseComplementIsDrawn() &&
                 edge->getEndingNode().thisNodeOrReverseComplementIsDrawn())
-                edgesToSave.push_back(edge);
+                out << getGfaLinkLine(edge, graph) << '\n';
         }
-
-        std::sort(edgesToSave.begin(), edgesToSave.end(), DeBruijnEdge::compareEdgePointers);
-
-        for (const auto *node: edgesToSave)
-            out << getGfaLinkLine(node, graph) << '\n';
 
         std::string key;
         for (auto it = graph.m_deBruijnGraphPaths.begin(); it != graph.m_deBruijnGraphPaths.end(); ++it) {

@@ -25,15 +25,17 @@
 
 #include "ogdf/basic/Graph.h"
 #include "ogdf/basic/GraphAttributes.h"
-#include "ogdf/basic/GraphCopy.h"
 #include "ogdf/basic/Math.h"
 #include "ogdf/basic/simple_graph_alg.h"
 #include "ogdf/energybased/FMMMLayout.h"
 #include "ogdf/energybased/fmmm/FMMMOptions.h"
 #include "ogdf/energybased/fmmm/MAARPacking.h"
 
+#include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <numeric>
+#include <vector>
 
 #include <QFutureSynchronizer>
 #include <QtConcurrent>
@@ -100,7 +102,7 @@ private:
         layout.allowedPositions(ogdf::FMMMOptions::AllowedPositions::All);
         layout.pageRatio(m_aspectRatio);
         layout.minDistCC(m_graphLayoutComponentSeparation);
-        layout.stepsForRotatingComponents(50); // Helps to make linear graph components more horizontal.
+        layout.stepsForRotatingComponents(0); // Rotation is performed once in reassembleDrawings().
         if (m_useLinearLayout)
             layout.initialPlacementForces(ogdf::FMMMOptions::InitialPlacementForces::KeepPositions);
         else if (m_layoutSeed < 0)
@@ -362,8 +364,9 @@ static void buildGraph(ogdf::Graph &ogdfGraph,
         }
     }
 
-    // Then loop through each edge determining its drawn status and adding it to OGDF if it is drawn.
-    for (const DeBruijnEdge *edge : graph.m_deBruijnGraphEdges) {
+    // Then loop through each edge in deterministic order, adding it to OGDF if it is drawn.
+    // OGDF's FMMM layout depends on edge insertion order.
+    for (const DeBruijnEdge *edge : graph.sortedEdges()) {
         if (edge->getOverlapType() == JUMP || edge->getOverlapType() == EXTRA_LINK)
             continue;
 
@@ -376,11 +379,17 @@ static void buildGraph(ogdf::Graph &ogdfGraph,
 
 using namespace ogdf::energybased;
 
+using OGDFNodeVector = std::vector<ogdf::node>;
+using OGDFEdgeVector = std::vector<ogdf::edge>;
+using ComponentNodes = std::vector<OGDFNodeVector>;
+using ComponentEdges = std::vector<OGDFEdgeVector>;
+using RectangleList = ogdf::List<fmmm::Rectangle>;
+
 static fmmm::Rectangle
 calculateBoundingRectangle(const ogdf::GraphAttributes &GA,
-                           const ogdf::List<ogdf::node> &nodesInCC,
+                           const OGDFNodeVector &nodesInCC,
                            double graphLayoutComponentSeparation,
-                           int componentIndex) {
+                           size_t componentIndex) {
     ogdf::node first = nodesInCC.front();
     fmmm::Rectangle r;
 
@@ -411,19 +420,20 @@ calculateBoundingRectangle(const ogdf::GraphAttributes &GA,
     y_min -= graphLayoutComponentSeparation / 2;
     y_max += graphLayoutComponentSeparation / 2;
 
-    r.set_rectangle(x_max - x_min, y_max - y_min, x_min, y_min, componentIndex);
+    r.set_rectangle(x_max - x_min, y_max - y_min, x_min, y_min,
+                    static_cast<int>(componentIndex));
 
     return r;
 }
 
-static ogdf::List<fmmm::Rectangle>
+static RectangleList
 calculateBoundingRectanglesOfComponents(const ogdf::GraphAttributes &GA,
-                                        const ogdf::Array<ogdf::List<ogdf::node> > &nodesInCC,
+                                        const ComponentNodes &nodesInCC,
                                         double graphLayoutComponentSeparation) {
-    int numCCs = nodesInCC.size();
-    ogdf::List<fmmm::Rectangle> R;
+    const size_t numCCs = nodesInCC.size();
+    RectangleList R;
 
-    for (int i = 0; i < numCCs; ++i) {
+    for (size_t i = 0; i < numCCs; ++i) {
         auto r = calculateBoundingRectangle(GA, nodesInCC[i],
                                             graphLayoutComponentSeparation, i);
         R.pushBack(r);
@@ -432,7 +442,7 @@ calculateBoundingRectanglesOfComponents(const ogdf::GraphAttributes &GA,
     return R;
 }
 
-static double calculateArea(double width, double height, int comp_nr,
+static double calculateArea(double width, double height, size_t comp_nr,
                             double aspectRatio) {
     double scaling = 1.0;
     if (comp_nr == 1) {  //calculate aspect ratio area of the rectangle
@@ -446,51 +456,89 @@ static double calculateArea(double width, double height, int comp_nr,
     return width * height * scaling;
 }
 
-static ogdf::List<fmmm::Rectangle>
+static fmmm::Rectangle
+calculateRotatedBoundingRectangle(const std::vector<ogdf::DPoint> &coords,
+                                  const std::vector<double> &halfBoundaries,
+                                  double cosAngle, double sinAngle,
+                                  double graphLayoutComponentSeparation,
+                                  size_t componentIndex) {
+    const size_t n = coords.size();
+    double rx = cosAngle * coords[0].m_x - sinAngle * coords[0].m_y;
+    double ry = sinAngle * coords[0].m_x + cosAngle * coords[0].m_y;
+    double halfB = halfBoundaries[0];
+    double x_min = rx - halfB, x_max = rx + halfB;
+    double y_min = ry - halfB, y_max = ry + halfB;
+
+    for (size_t idx = 1; idx < n; ++idx) {
+        rx = cosAngle * coords[idx].m_x - sinAngle * coords[idx].m_y;
+        ry = sinAngle * coords[idx].m_x + cosAngle * coords[idx].m_y;
+        halfB = halfBoundaries[idx];
+        double act_x_min = rx - halfB, act_x_max = rx + halfB;
+        double act_y_min = ry - halfB, act_y_max = ry + halfB;
+        if (act_x_min < x_min) x_min = act_x_min;
+        if (act_x_max > x_max) x_max = act_x_max;
+        if (act_y_min < y_min) y_min = act_y_min;
+        if (act_y_max > y_max) y_max = act_y_max;
+    }
+
+    const double halfSep = graphLayoutComponentSeparation / 2;
+    x_min -= halfSep;
+    x_max += halfSep;
+    y_min -= halfSep;
+    y_max += halfSep;
+
+    fmmm::Rectangle r;
+    r.set_rectangle(x_max - x_min, y_max - y_min, x_min, y_min,
+                    static_cast<int>(componentIndex));
+    return r;
+}
+
+static RectangleList
 rotateComponentsAndCalculateBoundingRectangles(
         ogdf::GraphAttributes &GA,
-        const ogdf::Array<ogdf::List<ogdf::node> > &nodesInCC,
+        const ComponentNodes &nodesInCC,
         double graphLayoutComponentSeparation, double aspectRatio,
         int stepsForRotatingComponents = 50) {
-    int numCCs = nodesInCC.size();
-    const ogdf::Graph &G = const_cast<ogdf::Graph &>(GA.constGraph());
+    const size_t numCCs = nodesInCC.size();
 
-    ogdf::List<fmmm::Rectangle> R;
+    RectangleList R;
+    std::vector<ogdf::DPoint> old_coords;
+    std::vector<double> half_boundaries;
 
-    for (int i = 0; i < numCCs; i++) {
-        fmmm::Rectangle r_act, r_best;
-        ogdf::DPoint new_pos, new_dlc;
+    for (size_t i = 0; i < numCCs; ++i) {
+        const auto &componentNodes = nodesInCC[i];
+        const size_t n = componentNodes.size();
+        old_coords.resize(n);
+        half_boundaries.resize(n);
 
-        ogdf::NodeArray<ogdf::DPoint> best_coords(G), old_coords(G);
-        //init r_best, best_area and best_(old)coords
-        r_best = calculateBoundingRectangle(GA, nodesInCC[i],
-                                            graphLayoutComponentSeparation, i);
+        for (size_t idx = 0; idx < n; ++idx) {
+            ogdf::node v = componentNodes[idx];
+            old_coords[idx] = GA.point(v);
+            half_boundaries[idx] = std::max(GA.width(v) / 2, GA.height(v) / 2);
+        }
+
+        //init r_best, best_area and best rotation step
+        fmmm::Rectangle r_best = calculateBoundingRectangle(GA, componentNodes,
+                                                            graphLayoutComponentSeparation, i);
         double best_area = calculateArea(r_best.get_width(), r_best.get_height(),
                                          numCCs, aspectRatio);
-        for (ogdf::node v: nodesInCC[i])
-            old_coords[v] = best_coords[v] = GA.point(v);
+        int best_step = 0;
+        double best_cos = 1.0;
+        double best_sin = 0.0;
 
-        //rotate the components
+        // Try candidate rotations in-register without touching GA until the winner is known.
         for (int j = 1; j <= stepsForRotatingComponents; j++) {
-            //calculate new positions for the nodes, the new rectangle and area
             double angle = ogdf::Math::pi_2 * (double(j) / double(stepsForRotatingComponents + 1));
             double sin_j = sin(angle);
             double cos_j = cos(angle);
-            for (ogdf::node v: nodesInCC[i]) {
-                new_pos.m_x = cos_j * old_coords[v].m_x
-                              - sin_j * old_coords[v].m_y;
-                new_pos.m_y = sin_j * old_coords[v].m_x
-                              + cos_j * old_coords[v].m_y;
-                GA.x(v) = new_pos.m_x;
-                GA.y(v) = new_pos.m_y;
-            }
 
-            r_act = calculateBoundingRectangle(GA, nodesInCC[i],
-                                               graphLayoutComponentSeparation, i);
+            fmmm::Rectangle r_act = calculateRotatedBoundingRectangle(
+                    old_coords, half_boundaries, cos_j, sin_j,
+                    graphLayoutComponentSeparation, i);
             double act_area = calculateArea(r_act.get_width(), r_act.get_height(),
                                             numCCs, aspectRatio);
 
-            double act_area_PI_half_rotated;
+            double act_area_PI_half_rotated = 0.0;
             if (numCCs == 1)
                 act_area_PI_half_rotated = calculateArea(r_act.get_height(),
                                                          r_act.get_width(),
@@ -501,14 +549,16 @@ rotateComponentsAndCalculateBoundingRectangles(
             if (act_area < best_area) {
                 r_best = r_act;
                 best_area = act_area;
-                for (ogdf::node v: nodesInCC[i])
-                    best_coords[v] = GA.point(v);
+                best_step = j;
+                best_cos = cos_j;
+                best_sin = sin_j;
             } else if ((numCCs == 1) && (act_area_PI_half_rotated <
                                          best_area)) { //test if rotating further with PI_half would be an improvement
                 r_best = r_act;
                 best_area = act_area_PI_half_rotated;
-                for (ogdf::node v: nodesInCC[i])
-                    best_coords[v] = GA.point(v);
+                best_step = j;
+                best_cos = cos_j;
+                best_sin = sin_j;
                 //the needed rotation step follows in the next if statement
             }
         }
@@ -516,14 +566,9 @@ rotateComponentsAndCalculateBoundingRectangles(
         //tipp the smallest rectangle over by angle PI/2 around the origin if it makes the
         //aspect_ratio of r_best more similar to the desired aspect_ratio
         double ratio = r_best.get_width() / r_best.get_height();
-        if ((aspectRatio < 1 && ratio > 1) || (aspectRatio >= 1 && ratio < 1)) {
-            for (ogdf::node v: nodesInCC[i]) {
-                new_pos.m_x = best_coords[v].m_y * (-1);
-                new_pos.m_y = best_coords[v].m_x;
-                best_coords[v] = new_pos;
-            }
-
-            //calculate new rectangle
+        const bool tipOver = (aspectRatio < 1 && ratio > 1) || (aspectRatio >= 1 && ratio < 1);
+        if (tipOver) {
+            ogdf::DPoint new_dlc;
             new_dlc.m_x = r_best.get_old_dlc_position().m_y * (-1) - r_best.get_height();
             new_dlc.m_y = r_best.get_old_dlc_position().m_x;
 
@@ -534,10 +579,27 @@ rotateComponentsAndCalculateBoundingRectangles(
             r_best.set_old_dlc_position(new_dlc);
         }
 
-        //save the computed information in A_sub and R
-        for (ogdf::node v: nodesInCC[i]) {
-            GA.x(v) = best_coords[v].m_x;
-            GA.y(v) = best_coords[v].m_y;
+        // Write the winning rotated (and optionally tipped) coordinates once.
+        if (best_step != 0 || tipOver) {
+            for (size_t idx = 0; idx < n; ++idx) {
+                double x = old_coords[idx].m_x;
+                double y = old_coords[idx].m_y;
+                if (best_step != 0) {
+                    double rx = best_cos * x - best_sin * y;
+                    double ry = best_sin * x + best_cos * y;
+                    x = rx;
+                    y = ry;
+                }
+                if (tipOver) {
+                    double tx = y * (-1);
+                    double ty = x;
+                    x = tx;
+                    y = ty;
+                }
+                ogdf::node v = componentNodes[idx];
+                GA.x(v) = x;
+                GA.y(v) = y;
+            }
         }
 
         R.pushBack(r_best);
@@ -548,7 +610,7 @@ rotateComponentsAndCalculateBoundingRectangles(
 
 static void reassembleDrawings(ogdf::GraphAttributes &GA,
                                double graphLayoutComponentSeparation, double aspectRatio,
-                               const ogdf::Array<ogdf::List<ogdf::node> > &nodesInCC) {
+                               const ComponentNodes &nodesInCC) {
 #if 0
     auto R =
             calculateBoundingRectanglesOfComponents(GA, nodesInCC,
@@ -596,15 +658,31 @@ GraphLayout GraphLayoutWorker::layoutGraph(const AssemblyGraph &graph) {
 
     //first we split the graph into its components
     ogdf::NodeArray<int> componentNumber(G);
-    int numberOfComponents = connectedComponents(G, componentNumber);
+    const size_t numberOfComponents = static_cast<size_t>(connectedComponents(G, componentNumber));
     if (numberOfComponents == 0)
         return GraphLayout(graph);
 
-    ogdf::Array<ogdf::List<ogdf::node> > nodesInCC(numberOfComponents);
+    std::vector<size_t> nodeCounts(numberOfComponents, 0);
     for (auto v : G.nodes)
-        nodesInCC[componentNumber[v]].pushBack(v);
+        ++nodeCounts[componentNumber[v]];
 
-    for (size_t i= 0; i < numberOfComponents; ++i) {
+    ComponentNodes nodesInCC(numberOfComponents);
+    for (size_t i = 0; i < numberOfComponents; ++i)
+        nodesInCC[i].reserve(nodeCounts[i]);
+    for (auto v : G.nodes)
+        nodesInCC[componentNumber[v]].push_back(v);
+
+    std::vector<size_t> edgeCounts(numberOfComponents, 0);
+    for (auto e : G.edges)
+        ++edgeCounts[componentNumber[e->source()]];
+
+    ComponentEdges edgesInCC(numberOfComponents);
+    for (size_t i = 0; i < numberOfComponents; ++i)
+        edgesInCC[i].reserve(edgeCounts[i]);
+    for (auto e : G.edges)
+        edgesInCC[componentNumber[e->source()]].push_back(e);
+
+    for (size_t i = 0; i < numberOfComponents; ++i) {
         m_state.emplace_back(new FMMGraphLayout(m_graphLayoutQuality,
                                                m_useLinearLayout,
                                                m_graphLayoutComponentSeparation,
@@ -613,51 +691,56 @@ GraphLayout GraphLayoutWorker::layoutGraph(const AssemblyGraph &graph) {
         m_state.back()->init();
     }
 
-    auto layOutComponent = [&](GraphLayouter *layout,
-                               const ogdf::List<ogdf::node> &componentNodes) {
-        ogdf::GraphCopy GC;
-        ogdf::EdgeArray<double> cedgeLengths(GC);
-        ogdf::NodeArray<ogdf::node> nodeCopy(G, nullptr);
-        ogdf::EdgeArray<ogdf::edge> edgeCopy(G, nullptr);
+    // Pre-allocate once; components have disjoint node sets, so concurrent
+    // writes to distinct entries are race-free without touching G's registry.
+    ogdf::NodeArray<ogdf::node> origToCopy(G, nullptr);
 
-        GC.setOriginalGraph(G);
-        GC.insert(componentNodes.begin(), componentNodes.end(),
-                  ogdf::filter_any_edge, nodeCopy, edgeCopy);
-        ogdf::GraphAttributes cGA(GC, GA.attributes());
-        for (ogdf::node v : GC.nodes) {
-            cGA.x(v) = GA.x(GC.original(v));
-            cGA.y(v) = GA.y(GC.original(v));
-            cGA.width(v) = GA.width(GC.original(v));
-            cGA.height(v) = GA.height(GC.original(v));
+    auto layOutComponent = [&](size_t componentIdx) {
+        const auto &componentNodes = nodesInCC[componentIdx];
+        const auto &componentEdges = edgesInCC[componentIdx];
+
+        ogdf::Graph cG;
+        ogdf::GraphAttributes cGA(cG, GA.attributes());
+        ogdf::EdgeArray<double> cedgeLengths(cG);
+
+        for (ogdf::node v : componentNodes) {
+            ogdf::node cv = cG.newNode();
+            origToCopy[v] = cv;
+            cGA.x(cv) = GA.x(v);
+            cGA.y(cv) = GA.y(v);
+            cGA.width(cv) = GA.width(v);
+            cGA.height(cv) = GA.height(v);
         }
 
-        for (ogdf::edge e : GC.edges)
-            cedgeLengths(e) = edgeLengths(GC.original(e));
+        for (ogdf::edge e : componentEdges) {
+            ogdf::edge ce = cG.newEdge(origToCopy[e->source()], origToCopy[e->target()]);
+            cedgeLengths[ce] = edgeLengths[e];
+        }
 
-        layout->run(cGA, cedgeLengths);
+        m_state[componentIdx]->run(cGA, cedgeLengths);
 
-        for (ogdf::node v : GC.nodes) {
-            ogdf::node w = GC.original(v);
-            if (w == nullptr)
-                continue;
-
-            GA.x(w) = cGA.x(v);
-            GA.y(w) = cGA.y(v);
+        for (ogdf::node v : componentNodes) {
+            ogdf::node cv = origToCopy[v];
+            GA.x(v) = cGA.x(cv);
+            GA.y(v) = cGA.y(cv);
         }
     };
 
-    // OGDF has one process-wide RNG. Overlapping component layouts interleave
-    // it, so a fixed seed stays stable only when they run in index order.
-    if (m_layoutSeed < 0) {
-        for (int i = 0; i < numberOfComponents; i++) {
-            m_taskSynchronizer.addFuture(
-                    QtConcurrent::run(layOutComponent, m_state[i].get(), nodesInCC[i]));
-        }
-        m_taskSynchronizer.waitForFinished();
-    } else {
-        for (int i = 0; i < numberOfComponents; i++)
-            layOutComponent(m_state[i].get(), nodesInCC[i]);
+    // OGDF's RNG is thread_local (see thirdparty/ogdf/src/ogdf/basic/basic.cpp),
+    // and FMMMLayout reseeds at the start of each component, so a fixed seed gives
+    // the same layout per component regardless of thread or scheduling order.
+    // Largest components are dispatched first to keep all cores busy.
+    std::vector<size_t> componentOrder(numberOfComponents);
+    std::iota(componentOrder.begin(), componentOrder.end(), size_t{0});
+    std::sort(componentOrder.begin(), componentOrder.end(),
+              [&](size_t a, size_t b) {
+                  return nodesInCC[a].size() > nodesInCC[b].size();
+              });
+    for (size_t idx : componentOrder) {
+        m_taskSynchronizer.addFuture(
+                QtConcurrent::run(layOutComponent, idx));
     }
+    m_taskSynchronizer.waitForFinished();
 
     reassembleDrawings(GA,
                        m_graphLayoutComponentSeparation, m_aspectRatio,

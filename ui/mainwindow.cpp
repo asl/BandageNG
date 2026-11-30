@@ -698,8 +698,8 @@ QString MainWindow::getSelectedEdgeListText()
     }
     std::sort(selected.begin(), selected.end(),
               [](const SelectedDirection &a, const SelectedDirection &b) {
-                  if (a.edge != b.edge)
-                      return DeBruijnEdge::compareEdgePointers(a.edge, b.edge);
+                  if (const int cmp = g_assemblyGraph->compareEdges(a.edge, b.edge); cmp != 0)
+                      return cmp < 0;
                   return !a.reversed && b.reversed;
               });
 

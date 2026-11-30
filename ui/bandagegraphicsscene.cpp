@@ -75,12 +75,18 @@ std::vector<OrientedNode> BandageGraphicsScene::getSelectedNodes() {
 std::vector<OrientedNode> BandageGraphicsScene::getSelectedPositiveNodes() {
     std::vector<OrientedNode> selectedNodes = getSelectedNodes();
 
-    //First turn all of the nodes to positive nodes.
-    std::unordered_set<OrientedNode> allPositive;
-    for (OrientedNode node : selectedNodes)
-        allPositive.insert(node.getCanonical());
+    // Turn all of the nodes into canonical (positive) nodes while preserving
+    // the sorted order from getSelectedNodes().
+    std::vector<OrientedNode> positiveNodes;
+    positiveNodes.reserve(selectedNodes.size());
+    std::unordered_set<OrientedNode> seen;
+    for (OrientedNode node : selectedNodes) {
+        OrientedNode canonical = node.getCanonical();
+        if (seen.insert(canonical).second)
+            positiveNodes.push_back(canonical);
+    }
 
-    return { allPositive.begin(), allPositive.end() };
+    return positiveNodes;
 }
 
 //This function returns all of the selected graphics item nodes, unsorted.
@@ -263,7 +269,7 @@ void BandageGraphicsScene::addGraphicsItemsToScene(AssemblyGraph &graph,
 
     // Then make the GraphicsItemEdge objects and add them to the scene first,
     // so they are drawn underneath
-    for (DeBruijnEdge *edge : graph.m_deBruijnGraphEdges) {
+    for (DeBruijnEdge *edge : graph.sortedEdges()) {
         if (edge->isDrawn()) {
             auto *graphicsItemEdge =
                     edge->getOverlapType() == EdgeOverlapType::EXTRA_LINK ?

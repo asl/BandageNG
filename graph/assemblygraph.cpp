@@ -236,6 +236,53 @@ void AssemblyGraph::setNegativeNodeGraphics(DeBruijnNode *node, GraphicsItemNode
         m_negativeNodeGraphics[node] = item;
 }
 
+// Three-way total order over distinct edges in an AssemblyGraph:
+// 1. DeBruijnEdge::compareEdges (starting node, ending node, overlap type,
+//    overlap length; numeric node names sort numerically before non-numeric
+//    ones, with '+' before '-').
+// 2. Overlap key in m_overlapKeys (empty if absent), breaking ties between
+//    parallel links that share ends, type, and length (e.g. distinct CIGARs
+//    or "*" overlaps).
+template<typename OverlapKeyMap>
+static int compareEdgesWithOverlapKey(const DeBruijnEdge *a,
+                                      const DeBruijnEdge *b,
+                                      const OverlapKeyMap &overlapKeys) {
+    if (const int cmp = DeBruijnEdge::compareEdges(a, b); cmp != 0)
+        return cmp;
+    auto keyOf = [&](const DeBruijnEdge *edge) -> std::string_view {
+        auto it = overlapKeys.find(edge);
+        return it == overlapKeys.end() ? std::string_view{} : std::string_view(it->second);
+    };
+    return keyOf(a).compare(keyOf(b));
+}
+
+template<typename EdgePtr, typename EdgeSet, typename OverlapKeyMap>
+static std::vector<EdgePtr> collectSortedEdges(
+        const EdgeSet &edgesSet,
+        const OverlapKeyMap &overlapKeys) {
+    std::vector<EdgePtr> edges;
+    edges.reserve(edgesSet.size());
+    for (EdgePtr edge : edgesSet)
+        edges.push_back(edge);
+
+    std::sort(edges.begin(), edges.end(), [&](const DeBruijnEdge *a, const DeBruijnEdge *b) {
+        return compareEdgesWithOverlapKey(a, b, overlapKeys) < 0;
+    });
+    return edges;
+}
+
+int AssemblyGraph::compareEdges(const DeBruijnEdge *a, const DeBruijnEdge *b) const {
+    return compareEdgesWithOverlapKey(a, b, m_overlapKeys);
+}
+
+std::vector<DeBruijnEdge *> AssemblyGraph::sortedEdges() {
+    return collectSortedEdges<DeBruijnEdge *>(m_deBruijnGraphEdges, m_overlapKeys);
+}
+
+std::vector<const DeBruijnEdge *> AssemblyGraph::sortedEdges() const {
+    return collectSortedEdges<const DeBruijnEdge *>(m_deBruijnGraphEdges, m_overlapKeys);
+}
+
 void AssemblyGraph::resetNodes()
 {
     for (DeBruijnNode *node : nodes())

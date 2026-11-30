@@ -179,6 +179,7 @@ private slots:
     void graphScopeComponent();
     void graphLayout();
     void layoutSeedIsStable();
+    void layoutMultiComponentInvariants();
     void commandLineSettings();
     void sciNotComparisons();
     void graphEdits();
@@ -224,6 +225,7 @@ private slots:
     void graphicsPointerKeepsFlags();
     void lengthMinusLongOverlap();
     void redrawReplacesNodeGraphics();
+    void edgeCompareAndSortedEdgesOrder();
 
 
 private:
@@ -1148,6 +1150,137 @@ void BandageTests::layoutSeedIsStable() {
     auto components = layoutWholeGraph(42);
     QCOMPARE(components.size(), static_cast<size_t>(6));
     expectSameLayout(components, layoutWholeGraph(42));
+}
+
+void BandageTests::layoutMultiComponentInvariants() {
+    // Unsorted component sizes exercise largest-component-first parallel dispatch
+    // as well as reused rotation buffers and per-component standalone graphs.
+    const std::vector<int> componentSizes = {1, 5, 2, 8, 3, 4};
+    std::vector<std::vector<OrientedNode>> compNodes(componentSizes.size());
+    std::vector<std::pair<OrientedNode, OrientedNode>> edges;
+
+    const Sequence seq(std::string(2000, 'A').c_str());
+    for (size_t c = 0; c < componentSizes.size(); ++c) {
+        for (int k = 0; k < componentSizes[c]; ++k) {
+            std::string name = "c" + std::to_string(c) + "_n" + std::to_string(k);
+            OrientedNode node = addTestNode(name, seq);
+            compNodes[c].push_back(node);
+            if (k > 0) {
+                OrientedNode prev = compNodes[c][k - 1];
+                g_assemblyGraph->createDeBruijnEdge(prev.getName(), node.getName(), 0, EXACT_OVERLAP);
+                edges.emplace_back(prev, node);
+            }
+        }
+    }
+
+    auto verifyLayout = [&](int seed, bool doubleMode) {
+        g_settings->doubleMode = doubleMode;
+        auto scope = graph::Scope::wholeGraph();
+        REQUIRE_OK(startingNodes, graph::getStartingNodes(*g_assemblyGraph, scope));
+        g_assemblyGraph->resetNodes();
+        g_assemblyGraph->markNodesToDraw(scope, startingNodes);
+
+        auto layout = GraphLayoutWorker(2, false, g_settings->componentSeparation, 1.333333, seed)
+                .layoutGraph(*g_assemblyGraph);
+
+        size_t expectedNodes = 0;
+        for (int s : componentSizes)
+            expectedNodes += static_cast<size_t>(s);
+        if (doubleMode)
+            expectedNodes *= 2;
+        QCOMPARE(layout.size(), expectedNodes);
+
+        // Fixed seeds run components in parallel; repeated runs must match exactly.
+        if (seed >= 0) {
+            auto repeat = GraphLayoutWorker(2, false, g_settings->componentSeparation, 1.333333, seed)
+                    .layoutGraph(*g_assemblyGraph);
+            expectSameLayout(layout, repeat);
+        }
+
+        // Every drawn node has finite coordinates and non-zero polyline length.
+        for (const auto &entry : layout) {
+            const auto &pts = entry.second;
+            QVERIFY(pts.size() >= 2);
+            double polyLen = 0.0;
+            for (size_t i = 0; i < pts.size(); ++i) {
+                QVERIFY(std::isfinite(pts[i].x()));
+                QVERIFY(std::isfinite(pts[i].y()));
+                if (i > 0)
+                    polyLen += std::hypot(pts[i].x() - pts[i - 1].x(),
+                                          pts[i].y() - pts[i - 1].y());
+            }
+            QVERIFY(polyLen > 0.0);
+        }
+
+        // Connected endpoints remain close to the target edge length.
+        const double maxEdgeDist = 5.0 * g_settings->edgeLength;
+        for (const auto &[src, dst] : edges) {
+            QVERIFY(layout.contains(src));
+            QVERIFY(layout.contains(dst));
+            const QPointF p1 = layout.points(src).back();
+            const QPointF p2 = layout.points(dst).front();
+            const double d = std::hypot(p1.x() - p2.x(), p1.y() - p2.y());
+            QVERIFY2(d < maxEdgeDist,
+                     qPrintable(QString("Edge %1->%2 too long: %3")
+                                        .arg(QString::fromStdString(src.getName()))
+                                        .arg(QString::fromStdString(dst.getName()))
+                                        .arg(d)));
+        }
+
+        // Distinct components' bounding boxes do not overlap.
+        struct BBox {
+            double minX = std::numeric_limits<double>::infinity();
+            double maxX = -std::numeric_limits<double>::infinity();
+            double minY = std::numeric_limits<double>::infinity();
+            double maxY = -std::numeric_limits<double>::infinity();
+        };
+        std::vector<BBox> boxes(componentSizes.size());
+        for (size_t c = 0; c < componentSizes.size(); ++c) {
+            for (OrientedNode node : compNodes[c]) {
+                QVERIFY(layout.contains(node));
+                for (const QPointF &pt : layout.points(node)) {
+                    boxes[c].minX = std::min(boxes[c].minX, pt.x());
+                    boxes[c].maxX = std::max(boxes[c].maxX, pt.x());
+                    boxes[c].minY = std::min(boxes[c].minY, pt.y());
+                    boxes[c].maxY = std::max(boxes[c].maxY, pt.y());
+                }
+            }
+        }
+        for (size_t a = 0; a < boxes.size(); ++a) {
+            for (size_t b = a + 1; b < boxes.size(); ++b) {
+                bool separated = (boxes[a].maxX < boxes[b].minX) ||
+                                 (boxes[b].maxX < boxes[a].minX) ||
+                                 (boxes[a].maxY < boxes[b].minY) ||
+                                 (boxes[b].maxY < boxes[a].minY);
+                QVERIFY2(separated,
+                         qPrintable(QString("Components %1 and %2 bounding boxes overlap")
+                                            .arg(a).arg(b)));
+            }
+        }
+
+        // Double mode stores exact reversed point sequences on reverse complements.
+        if (doubleMode) {
+            for (size_t c = 0; c < componentSizes.size(); ++c) {
+                for (OrientedNode fwd : compNodes[c]) {
+                    OrientedNode rev = fwd.reverse();
+                    QVERIFY(layout.contains(fwd));
+                    QVERIFY(layout.contains(rev));
+                    const auto &fPts = layout.points(fwd);
+                    const auto &rPts = layout.points(rev);
+                    QCOMPARE(fPts.size(), rPts.size());
+                    for (size_t i = 0; i < fPts.size(); ++i) {
+                        QCOMPARE(fPts[i].x(), rPts[rPts.size() - 1 - i].x());
+                        QCOMPARE(fPts[i].y(), rPts[rPts.size() - 1 - i].y());
+                    }
+                }
+            }
+        }
+    };
+
+    verifyLayout(42, false);
+    verifyLayout(-1, false);
+    verifyLayout(42, true);
+    verifyLayout(-1, true);
 }
 
 static void parseSettings(const QStringList &commandLineSettings) {
@@ -3361,6 +3494,9 @@ void BandageTests::nodeColorers() {
     auto *tagColorer = dynamic_cast<TagValueNodeColorer *>(tags.get());
     QVERIFY(tagColorer != nullptr);
     auto names = tagColorer->tagNames();
+    QVERIFY(!names.empty());
+    QVERIFY(std::is_sorted(names.begin(), names.end()));
+    QCOMPARE(tagColorer->tagName(), names.front());
     QVERIFY(std::find(names.begin(), names.end(), "SN") != names.end());
     tagColorer->setTagName("SN");
     OrientedNode v1 = graphNode("v1+");
@@ -3928,6 +4064,64 @@ void BandageTests::redrawReplacesNodeGraphics() {
             continue;
         QCOMPARE(item->scene(), second.data());
     }
+}
+
+void BandageTests::edgeCompareAndSortedEdgesOrder() {
+    OrientedNode n2 = addTestNode("2", Sequence("ACGTACGTACGG"));
+    OrientedNode n10 = addTestNode("10", Sequence("TGCATGCATGCC"));
+    OrientedNode na = addTestNode("a", Sequence("GGGGCCCCAAAT"));
+    OrientedNode nb = addTestNode("b", Sequence("TTTTAAAACCCG"));
+
+    // Create edges in scrambled order covering numeric vs non-numeric, strand
+    // ties, overlap-type ties, overlap-length ties, and m_overlapKeys ties.
+    DeBruijnEdge *eNonNum = g_assemblyGraph->makeLink(na, nb, 0, EXACT_OVERLAP, true).edge;
+    DeBruijnEdge *eNum10 = g_assemblyGraph->makeLink(n10, n2, 0, EXACT_OVERLAP, true).edge;
+    DeBruijnEdge *eKeyCigar = g_assemblyGraph->makeLink(n2, n10, 0, UNKNOWN_OVERLAP, true, "5M1I4M").edge;
+    DeBruijnEdge *eKeyStar = g_assemblyGraph->makeLink(n2, n10, 0, UNKNOWN_OVERLAP, true, "*").edge;
+    DeBruijnEdge *eOverlap10 = g_assemblyGraph->makeLink(n2, n10, 10, EXACT_OVERLAP, true).edge;
+    DeBruijnEdge *eOverlap5 = g_assemblyGraph->makeLink(n2, n10, 5, EXACT_OVERLAP, true).edge;
+    DeBruijnEdge *eStrandNeg = g_assemblyGraph->makeLink(n2, n2.reverse(), 0, EXACT_OVERLAP, true).edge;
+    DeBruijnEdge *eStrandPos = g_assemblyGraph->makeLink(n2, n2, 0, EXACT_OVERLAP, true).edge;
+
+    const std::vector<const DeBruijnEdge *> all = {
+        eNonNum, eNum10, eKeyCigar, eKeyStar, eOverlap10, eOverlap5, eStrandNeg, eStrandPos
+    };
+
+    // Strict weak ordering checks on compareEdges.
+    for (const DeBruijnEdge *x : all) {
+        QCOMPARE(DeBruijnEdge::compareEdges(x, x), 0);
+        for (const DeBruijnEdge *y : all) {
+            const int xy = DeBruijnEdge::compareEdges(x, y);
+            const int yx = DeBruijnEdge::compareEdges(y, x);
+            QCOMPARE((xy < 0), (yx > 0));
+            QCOMPARE((xy == 0), (yx == 0));
+            for (const DeBruijnEdge *z : all) {
+                if (xy < 0 && DeBruijnEdge::compareEdges(y, z) < 0)
+                    QVERIFY(DeBruijnEdge::compareEdges(x, z) < 0);
+            }
+        }
+    }
+
+    // Expected order:
+    // 2+ -> 2+ (EXACT, 0)
+    // 2+ -> 2- (EXACT, 0)
+    // 2+ -> 10+ (UNKNOWN, 0, key "*")
+    // 2+ -> 10+ (UNKNOWN, 0, key "5M1I4M")
+    // 2+ -> 10+ (EXACT, 5)
+    // 2+ -> 10+ (EXACT, 10)
+    // 10+ -> 2+ (EXACT, 0)
+    // a+ -> b+ (EXACT, 0)
+    const std::vector<const DeBruijnEdge *> expected = {
+        eStrandPos, eStrandNeg, eKeyStar, eKeyCigar, eOverlap5, eOverlap10, eNum10, eNonNum
+    };
+
+    const AssemblyGraph &constGraph = *g_assemblyGraph;
+    QCOMPARE(constGraph.sortedEdges(), expected);
+
+    std::vector<DeBruijnEdge *> mutableSorted = g_assemblyGraph->sortedEdges();
+    QCOMPARE(mutableSorted.size(), expected.size());
+    for (size_t i = 0; i < expected.size(); ++i)
+        QCOMPARE(static_cast<const DeBruijnEdge *>(mutableSorted[i]), expected[i]);
 }
 
 QTEST_MAIN(BandageTests)
