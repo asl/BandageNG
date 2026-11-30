@@ -97,7 +97,9 @@ int handleLayoutCmd(QApplication *app,
     GraphLayoutStorage layout =
             GraphLayoutWorker(g_settings->graphLayoutQuality,
                               g_settings->linearLayout,
-                              g_settings->componentSeparation).layoutGraph(*g_assemblyGraph);
+                              g_settings->componentSeparation,
+                              1.333333,
+                              g_settings->graphLayoutSeed).layoutGraph(*g_assemblyGraph);
 
     auto outputFile = QString::fromStdString(cmd.m_layout.generic_string());
     bool success = (isTSV ?

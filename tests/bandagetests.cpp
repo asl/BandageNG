@@ -178,6 +178,7 @@ private slots:
     void graphScope();
     void graphScopeComponent();
     void graphLayout();
+    void layoutSeedIsStable();
     void commandLineSettings();
     void sciNotComparisons();
     void graphEdits();
@@ -1109,6 +1110,46 @@ void BandageTests::graphLayout() {
     }
 }
 
+static void expectSameLayout(const GraphLayout &first, const GraphLayout &second) {
+    QCOMPARE(first.size(), second.size());
+    QVERIFY(first.size() > 0);
+    for (const auto &entry : first) {
+        QVERIFY(second.contains(entry.first));
+        const auto &left = entry.second;
+        const auto &right = second.points(entry.first);
+        QCOMPARE(left.size(), right.size());
+        for (size_t i = 0; i < left.size(); ++i) {
+            QCOMPARE(left[i].x(), right[i].x());
+            QCOMPARE(left[i].y(), right[i].y());
+        }
+    }
+}
+
+static GraphLayout layoutWholeGraph(int seed) {
+    g_settings->doubleMode = false;
+    auto scope = graph::Scope::wholeGraph();
+    auto startingNodes = graph::getStartingNodes(*g_assemblyGraph, scope);
+    if (!startingNodes)
+        return GraphLayout(*g_assemblyGraph);
+    g_assemblyGraph->resetNodes();
+    g_assemblyGraph->markNodesToDraw(scope, *startingNodes);
+    return GraphLayoutWorker(0, false, g_settings->componentSeparation, 1.333333, seed)
+            .layoutGraph(*g_assemblyGraph);
+}
+
+void BandageTests::layoutSeedIsStable() {
+    addTestNode("a", Sequence("AAAA"));
+    addTestNode("b", Sequence("CCCC"));
+    g_assemblyGraph->createDeBruijnEdge("a+", "b+", 0, EXACT_OVERLAP);
+    expectSameLayout(layoutWholeGraph(42), layoutWholeGraph(42));
+    g_assemblyGraph->cleanUp();
+
+    requireGraphLoad(testFile("test_components.gfa"));
+    auto components = layoutWholeGraph(42);
+    QCOMPARE(components.size(), static_cast<size_t>(6));
+    expectSameLayout(components, layoutWholeGraph(42));
+}
+
 static void parseSettings(const QStringList &commandLineSettings) {
     std::vector<std::string> strings;
     std::vector<const char *> argv;
@@ -1212,6 +1253,11 @@ void BandageTests::commandLineSettings() {
     commandLineSettings = QString("--iter 1").split(" ");
     parseSettings(commandLineSettings);
     QCOMPARE(g_settings->graphLayoutQuality.val, 1);
+
+    QCOMPARE(g_settings->graphLayoutSeed, -1);
+    commandLineSettings = QString("--layoutseed 42").split(" ");
+    parseSettings(commandLineSettings);
+    QCOMPARE(g_settings->graphLayoutSeed, 42);
 
     commandLineSettings = QString("--nodewidth 4.2").split(" ");
     parseSettings(commandLineSettings);

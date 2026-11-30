@@ -228,6 +228,7 @@ void SettingsDialog::loadOrSaveSettingsToOrFromWidgets(bool setWidgets, Settings
     if (setWidgets)
     {
         ui->graphLayoutQualitySlider->setValue(settings->graphLayoutQuality);
+        ui->graphLayoutSeedSpinBox->setValue(settings->graphLayoutSeed);
         ui->linearLayoutOffRadioButton->setChecked(!settings->linearLayout);
         ui->linearLayoutOnRadioButton->setChecked(settings->linearLayout);
         ui->antialiasingOffRadioButton->setChecked(!settings->antialiasing);
@@ -250,6 +251,7 @@ void SettingsDialog::loadOrSaveSettingsToOrFromWidgets(bool setWidgets, Settings
     else
     {
         settings->graphLayoutQuality = ui->graphLayoutQualitySlider->value();
+        settings->graphLayoutSeed = ui->graphLayoutSeedSpinBox->value();
         settings->linearLayout = ui->linearLayoutOnRadioButton->isChecked();
         settings->antialiasing = ui->antialiasingOnRadioButton->isChecked();
         settings->arrowheadsInSingleMode = ui->singleNodeArrowHeadsOnRadioButton->isChecked();

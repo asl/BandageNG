@@ -35,7 +35,8 @@ public:
     GraphLayouter(int graphLayoutQuality,
                   bool useLinearLayout,
                   double graphLayoutComponentSeparation,
-                  double aspectRatio = 1.333333);
+                  double aspectRatio = 1.333333,
+                  int layoutSeed = -1);
     virtual ~GraphLayouter() {}
     virtual void init() = 0;
     virtual void cancel() = 0;
@@ -46,6 +47,7 @@ protected:
     bool m_useLinearLayout;
     double m_graphLayoutComponentSeparation;
     double m_aspectRatio;
+    int m_layoutSeed;
 };
 
 class GraphLayoutWorker : public QObject {
@@ -55,7 +57,8 @@ public:
     GraphLayoutWorker(int graphLayoutQuality,
                       bool useLinearLayout,
                       double graphLayoutComponentSeparation,
-                      double aspectRatio = 1.333333);
+                      double aspectRatio = 1.333333,
+                      int layoutSeed = -1);
     ~GraphLayoutWorker() override = default;
 
     GraphLayout layoutGraph(const AssemblyGraph &graph);
@@ -67,6 +70,7 @@ private:
     bool m_useLinearLayout;
     double m_graphLayoutComponentSeparation;
     double m_aspectRatio;
+    int m_layoutSeed;
 
 public slots:
     [[maybe_unused]] void cancelLayout();

@@ -40,11 +40,13 @@
 #include <unordered_set>
 
 GraphLayouter::GraphLayouter(int graphLayoutQuality, bool useLinearLayout,
-                             double graphLayoutComponentSeparation, double aspectRatio)
+                             double graphLayoutComponentSeparation, double aspectRatio,
+                             int layoutSeed)
         :   m_graphLayoutQuality(graphLayoutQuality),
             m_useLinearLayout(useLinearLayout),
             m_graphLayoutComponentSeparation(graphLayoutComponentSeparation),
-            m_aspectRatio(aspectRatio)
+            m_aspectRatio(aspectRatio),
+            m_layoutSeed(layoutSeed)
 {}
 
 class FMMGraphLayout : public GraphLayouter {
@@ -67,16 +69,22 @@ public:
 
 private:
     void init(ogdf::FMMMLayout &layout) const {
-        layout.randSeed(clock());
+        if (m_layoutSeed < 0)
+            layout.randSeed(static_cast<int>(clock()));
+        else
+            layout.randSeed(m_layoutSeed);
         layout.useHighLevelOptions(false);
         layout.unitEdgeLength(1.0);
         layout.allowedPositions(ogdf::FMMMOptions::AllowedPositions::All);
         layout.pageRatio(m_aspectRatio);
         layout.minDistCC(m_graphLayoutComponentSeparation);
         layout.stepsForRotatingComponents(50); // Helps to make linear graph components more horizontal.
-        layout.initialPlacementForces(m_useLinearLayout ?
-                                      ogdf::FMMMOptions::InitialPlacementForces::KeepPositions :
-                                      ogdf::FMMMOptions::InitialPlacementForces::RandomTime);
+        if (m_useLinearLayout)
+            layout.initialPlacementForces(ogdf::FMMMOptions::InitialPlacementForces::KeepPositions);
+        else if (m_layoutSeed < 0)
+            layout.initialPlacementForces(ogdf::FMMMOptions::InitialPlacementForces::RandomTime);
+        else
+            layout.initialPlacementForces(ogdf::FMMMOptions::InitialPlacementForces::RandomRandIterNr);
 
         switch (m_graphLayoutQuality) {
             case 0:
@@ -111,11 +119,13 @@ private:
 };
 
 GraphLayoutWorker::GraphLayoutWorker(int graphLayoutQuality, bool useLinearLayout,
-                                     double graphLayoutComponentSeparation, double aspectRatio)
+                                     double graphLayoutComponentSeparation, double aspectRatio,
+                                     int layoutSeed)
         : m_graphLayoutQuality(graphLayoutQuality),
           m_useLinearLayout(useLinearLayout),
           m_graphLayoutComponentSeparation(graphLayoutComponentSeparation),
-          m_aspectRatio(aspectRatio) {}
+          m_aspectRatio(aspectRatio),
+          m_layoutSeed(layoutSeed) {}
 
 // FIXME: move to settings
 static double getNodeLengthPerMegabase() {
@@ -574,47 +584,55 @@ GraphLayout GraphLayoutWorker::layoutGraph(const AssemblyGraph &graph) {
         m_state.emplace_back(new FMMGraphLayout(m_graphLayoutQuality,
                                                m_useLinearLayout,
                                                m_graphLayoutComponentSeparation,
-                                               m_aspectRatio));
+                                               m_aspectRatio,
+                                               m_layoutSeed));
         m_state.back()->init();
     }
 
-    for (int i = 0; i < numberOfComponents; i++) {
-        m_taskSynchronizer.addFuture(
-                QtConcurrent::run([&](GraphLayouter *layout,
-                        const ogdf::List<ogdf::node> &nodesInCC) {
+    auto layOutComponent = [&](GraphLayouter *layout,
+                               const ogdf::List<ogdf::node> &componentNodes) {
+        ogdf::GraphCopy GC;
+        ogdf::EdgeArray<double> cedgeLengths(GC);
+        ogdf::EdgeArray<ogdf::edge> auxCopy(G);
 
-                    ogdf::GraphCopy GC;
-                    ogdf::EdgeArray<double> cedgeLengths(GC);
-                    ogdf::EdgeArray<ogdf::edge> auxCopy(G);
+        GC.createEmpty(G);
 
-                    GC.createEmpty(G);
+        GC.initByNodes(componentNodes, auxCopy);
+        ogdf::GraphAttributes cGA(GC, GA.attributes());
+        for (ogdf::node v : GC.nodes) {
+            cGA.x(v) = GA.x(GC.original(v));
+            cGA.y(v) = GA.y(GC.original(v));
+            cGA.width(v) = GA.width(GC.original(v));
+            cGA.height(v) = GA.height(GC.original(v));
+        }
 
-                    GC.initByNodes(nodesInCC, auxCopy);
-                    ogdf::GraphAttributes cGA(GC, GA.attributes());
-                    for (ogdf::node v : GC.nodes) {
-                        cGA.x(v) = GA.x(GC.original(v));
-                        cGA.y(v) = GA.y(GC.original(v));
-                        cGA.width(v) = GA.width(GC.original(v));
-                        cGA.height(v) = GA.height(GC.original(v));
-                    }
+        for (ogdf::edge e : GC.edges)
+            cedgeLengths(e) = edgeLengths(GC.original(e));
 
-                    for (ogdf::edge e : GC.edges)
-                        cedgeLengths(e) = edgeLengths(GC.original(e));
+        layout->run(cGA, cedgeLengths);
 
-                    layout->run(cGA, cedgeLengths);
+        for (ogdf::node v : GC.nodes) {
+            ogdf::node w = GC.original(v);
+            if (w == nullptr)
+                continue;
 
-                    for (ogdf::node v : GC.nodes) {
-                        ogdf::node w = GC.original(v);
-                        if (w == nullptr)
-                            continue;
+            GA.x(w) = cGA.x(v);
+            GA.y(w) = cGA.y(v);
+        }
+    };
 
-                        GA.x(w) = cGA.x(v);
-                        GA.y(w) = cGA.y(v);
-                    }
-
-                }, m_state[i].get(), nodesInCC[i]));
+    // OGDF has one process-wide RNG. Overlapping component layouts interleave
+    // it, so a fixed seed stays stable only when they run in index order.
+    if (m_layoutSeed < 0) {
+        for (int i = 0; i < numberOfComponents; i++) {
+            m_taskSynchronizer.addFuture(
+                    QtConcurrent::run(layOutComponent, m_state[i].get(), nodesInCC[i]));
+        }
+        m_taskSynchronizer.waitForFinished();
+    } else {
+        for (int i = 0; i < numberOfComponents; i++)
+            layOutComponent(m_state[i].get(), nodesInCC[i]);
     }
-    m_taskSynchronizer.waitForFinished();
 
     reassembleDrawings(GA,
                        m_graphLayoutComponentSeparation, m_aspectRatio,
