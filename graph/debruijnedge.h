@@ -110,7 +110,7 @@ public:
     bool isNegativeEdge() const {return !isPositiveEdge();}
     static bool isPositiveOrientation(OrientedNode from, OrientedNode to);
     bool isOwnReverseComplement() const;
-    static bool compareEdgePointers(const DeBruijnEdge *a, const DeBruijnEdge *b);
+    static int compareEdges(const DeBruijnEdge *a, const DeBruijnEdge *b);
 
     //MODIFERS
     void setGraphicsItemEdge(GraphicsItemEdge *gie) {m_graphicsItemEdge = gie;}

@@ -182,6 +182,13 @@ public:
     // Edges are stored in a set for fast removal
     phmap::parallel_flat_hash_set<DeBruijnEdge *> m_deBruijnGraphEdges;
 
+    // Edges in a deterministic total order (endpoints, strand, overlap type,
+    // overlap length, and overlap key). Use whenever iteration order affects
+    // output (layout, GFA writing, scene construction).
+    int compareEdges(const DeBruijnEdge *a, const DeBruijnEdge *b) const;
+    std::vector<DeBruijnEdge *> sortedEdges();
+    std::vector<const DeBruijnEdge *> sortedEdges() const;
+
     // Custom colors
     phmap::parallel_flat_hash_map<OrientedNode, QColor> m_nodeColors;
     // Custom labels

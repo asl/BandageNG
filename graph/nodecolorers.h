@@ -22,8 +22,8 @@
 #include "debruijnnode.h"
 
 #include <tsl/htrie_map.h>
+#include <set>
 #include <vector>
-#include <unordered_set>
 #include <unordered_map>
 
 class DepthNodeColorer : public INodeColorer {
@@ -107,16 +107,15 @@ public:
     [[nodiscard]] const char *name() const override { return "Color by tag value"; };
 
     void setTagName(const std::string &tagName) { m_tagName = tagName; }
+    [[nodiscard]] const std::string &tagName() const { return m_tagName; }
     [[nodiscard]] auto tagNames() const {
-        std::vector<std::string> names(m_tagNames.begin(), m_tagNames.end());
-        std::sort(names.begin(), names.end());
-        return names;
+        return std::vector<std::string>(m_tagNames.begin(), m_tagNames.end());
     }
 
 private:
     std::string m_tagName = "";
     tsl::htrie_map<char, QColor> m_allTags;
-    std::unordered_set<std::string> m_tagNames;
+    std::set<std::string> m_tagNames;
 };
 
 class CSVNodeColorer : public INodeColorer {

@@ -331,27 +331,37 @@ static bool parseWholeNumber(std::string_view text, long long &value) {
     return error == std::errc() && parsed == end;
 }
 
-bool DeBruijnEdge::compareEdgePointers(const DeBruijnEdge *a, const DeBruijnEdge *b) {
-    const std::string aStart = a->getStartingNode().getName();
-    const std::string bStart = b->getStartingNode().getName();
-    long long aStartNumber = 0;
-    long long bStartNumber = 0;
-    long long aEndNumber = 0;
-    long long bEndNumber = 0;
-    const bool ok1 = parseWholeNumber(a->getStartingNode().getNameWithoutSign(), aStartNumber);
-    const bool ok2 = parseWholeNumber(b->getStartingNode().getNameWithoutSign(), bStartNumber);
-    const bool ok3 = parseWholeNumber(a->getEndingNode().getNameWithoutSign(), aEndNumber);
-    const bool ok4 = parseWholeNumber(b->getEndingNode().getNameWithoutSign(), bEndNumber);
+static int compareOrientedNodesForEdgeSort(OrientedNode a, OrientedNode b) {
+    const std::string_view aName = a.getNameWithoutSign();
+    const std::string_view bName = b.getNameWithoutSign();
+    long long aNum = 0;
+    long long bNum = 0;
+    const bool aIsNum = parseWholeNumber(aName, aNum);
+    const bool bIsNum = parseWholeNumber(bName, bNum);
 
-    //If the node names are essentially numbers, then sort them as numbers.
-    if (ok1 && ok2 && ok3 && ok4)
-    {
-        if (aStartNumber != bStartNumber)
-            return aStartNumber < bStartNumber;
+    // Numeric names sort before non-numeric names so the relation stays a
+    // strict weak ordering on mixed graphs while preserving numeric order when
+    // all names are numbers and lexicographic order when none are.
+    if (aIsNum != bIsNum)
+        return aIsNum ? -1 : 1;
 
-        return aEndNumber < bEndNumber;
-    }
+    if (aIsNum && aNum != bNum)
+        return aNum < bNum ? -1 : 1;
 
-    //If the node names are strings, then just sort them as strings.
-    return aStart < bStart;
+    if (const int cmp = aName.compare(bName); cmp != 0)
+        return cmp;
+
+    return static_cast<int>(a.negative()) - static_cast<int>(b.negative());
+}
+
+int DeBruijnEdge::compareEdges(const DeBruijnEdge *a, const DeBruijnEdge *b) {
+    if (const int cmp = compareOrientedNodesForEdgeSort(a->getStartingNode(), b->getStartingNode()); cmp != 0)
+        return cmp;
+    if (const int cmp = compareOrientedNodesForEdgeSort(a->getEndingNode(), b->getEndingNode()); cmp != 0)
+        return cmp;
+    if (a->getOverlapType() != b->getOverlapType())
+        return static_cast<int>(a->getOverlapType()) < static_cast<int>(b->getOverlapType()) ? -1 : 1;
+    if (a->getOverlap() != b->getOverlap())
+        return a->getOverlap() < b->getOverlap() ? -1 : 1;
+    return 0;
 }
