@@ -117,7 +117,12 @@ bool prefixIgnoreCase(const string& prefix, const string& str) {
 			&& std::equal(prefix.begin(), prefix.end(), str.begin(), charCompareIgnoreCase);
 }
 
-static std::mt19937 s_random;
+// BANDAGE_LOCAL begin
+// thread_local: each thread has its own generator so concurrent layouts do not
+// interleave draws. Callers that need reproducibility must call setSeed() on the
+// thread that draws (FMMMLayout reseeds at the start of each component layout).
+static thread_local std::mt19937 s_random;
+// BANDAGE_LOCAL end
 
 #ifndef OGDF_MEMORY_POOL_NTS
 static std::mutex s_randomMutex;
