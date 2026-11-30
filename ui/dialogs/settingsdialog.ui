@@ -951,6 +951,67 @@ per megabase:</string>
             </property>
            </widget>
           </item>
+          <item row="4" column="3">
+           <widget class="QLabel" name="graphLayoutSeedLabel">
+            <property name="sizePolicy">
+             <sizepolicy hsizetype="Minimum" vsizetype="Preferred">
+              <horstretch>0</horstretch>
+              <verstretch>0</verstretch>
+             </sizepolicy>
+            </property>
+            <property name="text">
+             <string>Layout seed:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="4" column="4">
+           <widget class="QSpinBox" name="graphLayoutSeedSpinBox">
+            <property name="sizePolicy">
+             <sizepolicy hsizetype="Minimum" vsizetype="Fixed">
+              <horstretch>0</horstretch>
+              <verstretch>0</verstretch>
+             </sizepolicy>
+            </property>
+            <property name="focusPolicy">
+             <enum>Qt::StrongFocus</enum>
+            </property>
+            <property name="alignment">
+             <set>Qt::AlignCenter</set>
+            </property>
+            <property name="specialValueText">
+             <string>Random</string>
+            </property>
+            <property name="minimum">
+             <number>-1</number>
+            </property>
+            <property name="maximum">
+             <number>2147483647</number>
+            </property>
+            <property name="value">
+             <number>-1</number>
+            </property>
+           </widget>
+          </item>
+          <item row="4" column="2">
+           <widget class="InfoTextWidget" name="graphLayoutSeedInfoText" native="true">
+            <property name="sizePolicy">
+             <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
+              <horstretch>0</horstretch>
+              <verstretch>0</verstretch>
+             </sizepolicy>
+            </property>
+            <property name="minimumSize">
+             <size>
+              <width>16</width>
+              <height>16</height>
+             </size>
+            </property>
+            <property name="toolTip">
+             <string>Random gives each layout a time-based seed. A fixed value repeats the same layout, including when the graph has several components.&lt;br&gt;&lt;br&gt;
+                                                The graph must be redrawn to see the effect of changing this setting.</string>
+            </property>
+           </widget>
+          </item>
          </layout>
         </widget>
        </item>
@@ -4588,6 +4649,7 @@ discrepancy (bases):</string>
   <tabstop>graphLayoutQualitySlider</tabstop>
   <tabstop>linearLayoutOnRadioButton</tabstop>
   <tabstop>linearLayoutOffRadioButton</tabstop>
+  <tabstop>graphLayoutSeedSpinBox</tabstop>
   <tabstop>componentSeparationSpinBox</tabstop>
   <tabstop>edgeColourButton</tabstop>
   <tabstop>outlineColourButton</tabstop>

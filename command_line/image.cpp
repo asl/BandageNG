@@ -142,7 +142,9 @@ int handleImageCmd(QApplication *app,
         GraphLayoutStorage layout =
                 GraphLayoutWorker(g_settings->graphLayoutQuality,
                                   g_settings->linearLayout,
-                                  g_settings->componentSeparation).layoutGraph(*g_assemblyGraph);
+                                  g_settings->componentSeparation,
+                                  1.333333,
+                                  g_settings->graphLayoutSeed).layoutGraph(*g_assemblyGraph);
 
         scene.addGraphicsItemsToScene(*g_assemblyGraph, layout);
         scene.setSceneRectangle();

@@ -304,6 +304,9 @@ static CLI::App *addGraphLayoutSettings(CLI::App &app) {
     auto *layout = app.add_option_group("Graph layout");
     add_setting(*layout, "--nodseglen", g_settings->nodeSegmentLength, "Node segment length");
     add_setting(*layout, "--iter", g_settings->graphLayoutQuality, "Graph layout iterations");
+    layout->add_option("--layoutseed", g_settings->graphLayoutSeed,
+                       "Fixed layout random seed. Omit to use a time-based seed for each layout")
+            ->check(CLI::NonNegativeNumber);
     layout->add_flag("--linear", g_settings->linearLayout, "Linear graph layout")
             ->capture_default_str();
 

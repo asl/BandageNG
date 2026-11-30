@@ -101,6 +101,8 @@ public:
     double minTotalGraphLength;
     IntSetting graphLayoutQuality;
     bool linearLayout;
+    // -1 uses a time-based seed for each layout call. Zero and above are fixed.
+    int graphLayoutSeed;
     FloatSetting minimumNodeLength;
     FloatSetting edgeLength;
     FloatSetting doubleModeNodeSeparation;
