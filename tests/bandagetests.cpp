@@ -29,11 +29,16 @@
 #include "graph/gfawriter.h"
 #include "graph/io.h"
 #include "graph/graphscope.h"
+#include "graph/genomicregion.h"
 #include "io/bedloader.h"
+#ifdef BANDAGE_ENABLE_GBZ
+#include "io/gbz_session.h"
+#endif
 
 #include "layout/graphlayoutworker.h"
 #include "layout/io.h"
 #include "ui/bandagegraphicsscene.h"
+#include "ui/dialogs/qtlbrowserdialog.h"
 
 #include "program/settings.h"
 #include "program/memory.h"
@@ -49,9 +54,16 @@
 #include <CLI/CLI.hpp>
 
 #include <QtTest/QtTest>
+#include <QComboBox>
 #include <QDebug>
+#include <QDoubleSpinBox>
 #include <QFile>
+#include <QLineEdit>
 #include <QProcess>
+#include <QPushButton>
+#include <QSignalSpy>
+#include <QSpinBox>
+#include <QTableView>
 #include <QTextStream>
 #include <QTemporaryDir>
 
@@ -226,6 +238,11 @@ private slots:
     void lengthMinusLongOverlap();
     void redrawReplacesNodeGraphics();
     void edgeCompareAndSortedEdgesOrder();
+    void genomicRegionParserAndGfaWalks();
+#ifdef BANDAGE_ENABLE_GBZ
+    void gbzSessionAndDynamicSlicing();
+    void qtlBrowserDialogWorkflow();
+#endif
 
 
 private:
@@ -3022,12 +3039,14 @@ void BandageTests::loadWalks() {
     requireGraphLoad(testFile("test_components.gfa"));
     QCOMPARE(g_assemblyGraph->m_deBruijnGraphWalks.size(), 2u);
 
-    auto walkA = g_assemblyGraph->m_deBruijnGraphWalks.find("WALK_A");
-    QVERIFY(walkA != g_assemblyGraph->m_deBruijnGraphWalks.end());
+    const Walk *walkA = g_assemblyGraph->findWalk("WALK_A");
+    QVERIFY(walkA != nullptr);
+    QVERIFY(g_assemblyGraph->m_deBruijnGraphWalks.find("sampleA#0#WALK_A") !=
+            g_assemblyGraph->m_deBruijnGraphWalks.end());
     QCOMPARE(walkA->sampleId, std::string("sampleA"));
     QCOMPARE(walkA->hapIndex, 0u);
-    QCOMPARE(walkA->seqStart, 0u);
-    QCOMPARE(walkA->seqEnd, walkA->walk.getLength());
+    QCOMPARE(walkA->seqStart, uint64_t(0));
+    QCOMPARE(walkA->seqEnd, static_cast<uint64_t>(walkA->walk.getLength()));
     QCOMPARE(walkA->walk.nodes().size(), 2u);
     QCOMPARE(walkA->walk.nodes()[0].getName(), std::string("a1+"));
     QCOMPARE(walkA->walk.nodes()[1].getName(), std::string("a2+"));
@@ -3043,8 +3062,7 @@ void BandageTests::loadWalks() {
     requireGraphLoad(roundTrip);
     QCOMPARE(g_assemblyGraph->m_deBruijnGraphPaths.size(), 2u);
     QCOMPARE(g_assemblyGraph->m_deBruijnGraphWalks.size(), 2u);
-    QVERIFY(g_assemblyGraph->m_deBruijnGraphWalks.find("WALK_A") !=
-            g_assemblyGraph->m_deBruijnGraphWalks.end());
+    QVERIFY(g_assemblyGraph->findWalk("WALK_A") != nullptr);
 
     const QString badOrientation = tempFile("walk-bad-orientation.gfa");
     QVERIFY(writeTextFile(badOrientation,
@@ -4123,6 +4141,248 @@ void BandageTests::edgeCompareAndSortedEdgesOrder() {
     for (size_t i = 0; i < expected.size(); ++i)
         QCOMPARE(static_cast<const DeBruijnEdge *>(mutableSorted[i]), expected[i]);
 }
+
+void BandageTests::genomicRegionParserAndGfaWalks()
+{
+    auto r1 = graph::GenomicRegion::parse(std::string("GRCh38#0#chr1:100,000-200,000"));
+    QVERIFY(r1.has_value());
+    QCOMPARE(QString::fromStdString(r1->sample), QString("GRCh38"));
+    QVERIFY(r1->haplotype.has_value());
+    QCOMPARE(*r1->haplotype, 0u);
+    QCOMPARE(QString::fromStdString(r1->contig), QString("chr1"));
+    QCOMPARE(r1->start, uint64_t(100000));
+    QCOMPARE(r1->end, uint64_t(200000));
+
+    auto r2 = graph::GenomicRegion::parse(std::string("chr1:85.4M..85.5M"));
+    QVERIFY(r2.has_value());
+    QVERIFY(r2->sample.empty());
+    QVERIFY(!r2->haplotype.has_value());
+    QCOMPARE(QString::fromStdString(r2->contig), QString("chr1"));
+    QCOMPARE(r2->start, uint64_t(85400000));
+    QCOMPARE(r2->end, uint64_t(85500000));
+
+    auto r3 = graph::GenomicRegion::parse(std::string("LineB#1#chr2:500k+-50k"));
+    QVERIFY(r3.has_value());
+    QCOMPARE(QString::fromStdString(r3->sample), QString("LineB"));
+    QVERIFY(r3->haplotype.has_value());
+    QCOMPARE(*r3->haplotype, 1u);
+    QCOMPARE(QString::fromStdString(r3->contig), QString("chr2"));
+    QCOMPARE(r3->start, uint64_t(450000));
+    QCOMPARE(r3->end, uint64_t(550000));
+
+    auto r4 = graph::GenomicRegion::parse(std::string("chr3:10k+100k"));
+    QVERIFY(r4.has_value());
+    QCOMPARE(r4->start, uint64_t(10000));
+    QCOMPARE(r4->end, uint64_t(110000));
+
+    QVERIFY(!graph::GenomicRegion::parse(std::string("chr1")).has_value());
+    QVERIFY(!graph::GenomicRegion::parse(std::string("chr1:200-100")).has_value());
+    QVERIFY(!graph::GenomicRegion::parse(std::string("chr1:-5-10")).has_value());
+    QVERIFY(!graph::GenomicRegion::parse(std::string("chr1:abc-def")).has_value());
+
+    const QString gfaPath = tempFile("frag_walks.gfa");
+    {
+        QFile f(gfaPath);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        QTextStream ts(&f);
+        ts << "H\tVN:Z:1.2\n"
+           << "S\t1\t" << QString(50, 'A') << "\n"
+           << "S\t2\t" << QString(50, 'C') << "\n"
+           << "S\t3\t" << QString(50, 'G') << "\n"
+           << "L\t1\t+\t2\t+\t0M\n"
+           << "L\t2\t+\t3\t+\t0M\n"
+           << "W\tSampleA\t0\tchr1\t0\t50\t>1\n"
+           << "W\tSampleA\t0\tchr1\t100\t150\t>3\n";
+    }
+
+    AssemblyGraph g;
+    REQUIRE_OK(loadFrag, g.loadGraphFromFile(gfaPath));
+    Q_UNUSED(loadFrag);
+    QCOMPARE(g.m_deBruijnGraphWalks.size(), size_t(2));
+
+    REQUIRE_OK(nodes1, graph::getStartingNodes(g, graph::Scope::aroundRegion("SampleA#0#chr1:10-40")));
+    QCOMPARE(nodes1.size(), size_t(1));
+    QCOMPARE(nodes1[0].getName(), std::string("1+"));
+
+    REQUIRE_OK(nodes2, graph::getStartingNodes(g, graph::Scope::aroundRegion("SampleA#0#chr1:110-140")));
+    QCOMPARE(nodes2.size(), size_t(1));
+    QCOMPARE(nodes2[0].getName(), std::string("3+"));
+}
+
+#ifdef BANDAGE_ENABLE_GBZ
+void BandageTests::gbzSessionAndDynamicSlicing()
+{
+    auto cactusRes = io::GbzSession::open(testFile("test_qtl_cactus.gbz"));
+    QVERIFY2(cactusRes.has_value(), cactusRes ? "" : cactusRes.error().c_str());
+    auto cactusPaths = (*cactusRes)->listPaths();
+    QVERIFY2(cactusPaths.has_value(), cactusPaths ? "" : cactusPaths.error().c_str());
+    QCOMPARE(cactusPaths->size(), size_t(4));
+    bool sawRefGrch38 = false;
+    for (const auto &p : *cactusPaths) {
+        if (p.sample == "GRCh38" && p.contig == "chr1" && p.isIndexed == 2 && p.lengthBp == 200000)
+            sawRefGrch38 = true;
+    }
+    QVERIFY(sawRefGrch38);
+
+    auto pggbRes = io::GbzSession::open(testFile("test_qtl_pggb.gbz"));
+    QVERIFY2(pggbRes.has_value(), pggbRes ? "" : pggbRes.error().c_str());
+    auto pggbPaths = (*pggbRes)->listPaths();
+    QVERIFY2(pggbPaths.has_value(), pggbPaths ? "" : pggbPaths.error().c_str());
+    QCOMPARE(pggbPaths->size(), size_t(4));
+    bool sawLineA = false;
+    for (const auto &p : *pggbPaths) {
+        if (p.sample == "LineA" && p.contig == "chr1" && p.isIndexed >= 1 && p.lengthBp == 200000)
+            sawLineA = true;
+    }
+    QVERIFY(sawLineA);
+
+    const QString cactusDb = tempFile("cactus.gbz.db");
+    const QString pggbDb = tempFile("pggb.gbz.db");
+    QFile::remove(cactusDb);
+    QFile::remove(pggbDb);
+
+    auto cactusDbRes = io::GbzSession::createDbFromGbz(testFile("test_qtl_cactus.gbz"), cactusDb);
+    QVERIFY2(cactusDbRes.has_value(), cactusDbRes ? "" : cactusDbRes.error().c_str());
+    auto pggbDbRes = io::GbzSession::createDbFromGbz(testFile("test_qtl_pggb.gbz"), pggbDb);
+    QVERIFY2(pggbDbRes.has_value(), pggbDbRes ? "" : pggbDbRes.error().c_str());
+
+    auto pggbDbSession = io::GbzSession::open(pggbDb);
+    QVERIFY2(pggbDbSession.has_value(), pggbDbSession ? "" : pggbDbSession.error().c_str());
+    QVERIFY((*pggbDbSession)->isSqliteDb());
+
+    auto directSlice = (*pggbRes)->extractRegion("LineA", 0, "chr1", 95000, 105000, 0, io::GbzSnarlMode::Overlapping);
+    auto dbSlice = (*pggbDbSession)->extractRegion("LineA", 0, "chr1", 95000, 105000, 0, io::GbzSnarlMode::Overlapping);
+    QVERIFY2(directSlice.has_value(), directSlice ? "" : directSlice.error().c_str());
+    QVERIFY2(dbSlice.has_value(), dbSlice ? "" : dbSlice.error().c_str());
+    QCOMPARE(directSlice->nodes.size(), size_t(5));
+    QCOMPARE(directSlice->edges.size(), size_t(6));
+    QCOMPARE(dbSlice->nodes.size(), directSlice->nodes.size());
+    QCOMPARE(dbSlice->edges.size(), directSlice->edges.size());
+
+    const int savedMaxDirect = g_settings->maxDirectGbzNodes;
+    g_settings->maxDirectGbzNodes = 2;
+    g_settings->graphScope = WHOLE_GRAPH;
+    g_settings->startingRegion.clear();
+
+    AssemblyGraph g;
+    REQUIRE_OK(loadPggb, g.loadGraphFromFile(testFile("test_qtl_pggb.gbz")));
+    Q_UNUSED(loadPggb);
+    QVERIFY(g.hasGbzSession());
+    QVERIFY(!g.isGbzWindowActive());
+    QVERIFY(g.m_deBruijnGraphNodes.empty());
+
+    auto reg1 = graph::GenomicRegion::parse(QString("LineA#0#chr1:15000-25000"));
+    QVERIFY(reg1.has_value());
+    if (auto sliceErr = g.sliceGbzRegion(*reg1, 0, static_cast<int>(io::GbzSnarlMode::Overlapping), 500000))
+        QFAIL(bandage::toString(std::move(sliceErr)).c_str());
+    QVERIFY(g.hasGbzSession());
+    QVERIFY(g.isGbzWindowActive());
+    QCOMPARE(g.m_nodeCount, 4);
+    QVERIFY(g.m_deBruijnGraphNodes.find("2+") != g.m_deBruijnGraphNodes.end());
+    QVERIFY(g.m_deBruijnGraphNodes.find("3+") != g.m_deBruijnGraphNodes.end());
+    QVERIFY(g.m_deBruijnGraphNodes.find("9+") == g.m_deBruijnGraphNodes.end());
+
+    auto reg3 = graph::GenomicRegion::parse(QString("LineA#0#chr1:175000-185000"));
+    QVERIFY(reg3.has_value());
+    if (auto sliceErr = g.sliceGbzRegion(*reg3, 0, static_cast<int>(io::GbzSnarlMode::Overlapping), 500000))
+        QFAIL(bandage::toString(std::move(sliceErr)).c_str());
+    QVERIFY(g.hasGbzSession());
+    QVERIFY(g.isGbzWindowActive());
+    QCOMPARE(g.m_nodeCount, 4);
+    QVERIFY(g.m_deBruijnGraphNodes.find("9+") != g.m_deBruijnGraphNodes.end());
+    QVERIFY(g.m_deBruijnGraphNodes.find("10+") != g.m_deBruijnGraphNodes.end());
+    QVERIFY(g.m_deBruijnGraphNodes.find("2+") == g.m_deBruijnGraphNodes.end());
+
+    g_settings->maxDirectGbzNodes = savedMaxDirect;
+}
+
+void BandageTests::qtlBrowserDialogWorkflow()
+{
+    g_settings->maxDirectGbzNodes = 2;
+    g_settings->graphScope = WHOLE_GRAPH;
+    g_settings->startingRegion.clear();
+    REQUIRE_OK(loadPggb2, g_assemblyGraph->loadGraphFromFile(testFile("test_qtl_pggb.gbz")));
+    Q_UNUSED(loadPggb2);
+    QVERIFY(g_assemblyGraph->hasGbzSession());
+    QVERIFY(g_assemblyGraph->m_deBruijnGraphNodes.empty());
+
+    QtlBrowserDialog dlg(*g_assemblyGraph);
+    QCOMPARE(dlg.pathCombo()->count(), 4);
+    const int lineAIdx = dlg.pathCombo()->findData(QString("LineA#0#chr1"));
+    QVERIFY(lineAIdx >= 0);
+    dlg.pathCombo()->setCurrentIndex(lineAIdx);
+    dlg.windowKbSpinBox()->setValue(100.0);
+
+    const QString bedPath = tempFile("qtls.bed");
+    {
+        QFile f(bedPath);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        QTextStream ts(&f);
+        ts << "chr1\t20000\t20001\tYield_QTL1\t8.5\n"
+           << "chr1\t95000\t105000\tHeight_QTL2\t12.1\n";
+    }
+    QString qtlErr;
+    QVERIFY2(dlg.loadQtlFile(bedPath, &qtlErr), qPrintable(qtlErr));
+    QCOMPARE(dlg.tableView()->model()->rowCount(), 2);
+    QCOMPARE(dlg.regionSpecAtRow(0), QString("LineA#0#chr1:0-70000"));
+    QCOMPARE(dlg.regionSpecAtRow(1), QString("LineA#0#chr1:95000-105000"));
+
+    const QString csvPath = tempFile("qtls.csv");
+    {
+        QFile f(csvPath);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        QTextStream ts(&f);
+        ts << "trait,chr,pos,lod\n"
+           << "Flowering_QTL,1,100000,15.3\n";
+    }
+    QVERIFY2(dlg.loadQtlFile(csvPath, &qtlErr), qPrintable(qtlErr));
+    QCOMPARE(dlg.tableView()->model()->rowCount(), 1);
+    QCOMPARE(dlg.regionSpecAtRow(0), QString("LineA#0#chr1:50000-150000"));
+
+    dlg.filterEdit()->setText("Flowering");
+    QCOMPARE(dlg.tableView()->model()->rowCount(), 1);
+    dlg.filterEdit()->setText("NoSuchTrait");
+    QCOMPARE(dlg.tableView()->model()->rowCount(), 0);
+    dlg.filterEdit()->clear();
+    QCOMPARE(dlg.tableView()->model()->rowCount(), 1);
+
+    dlg.contextBpSpinBox()->setValue(0);
+    dlg.snarlModeCombo()->setCurrentIndex(2); // Overlapping
+    QSignalSpy plotSpy(&dlg, &QtlBrowserDialog::plotRegionRequested);
+    dlg.plotButton()->click();
+    QCOMPARE(plotSpy.count(), 1);
+    const QList<QVariant> args = plotSpy.takeFirst();
+    const QString emittedSpec = args.at(0).toString();
+    const int emittedCtx = args.at(1).toInt();
+    const int emittedSnarl = args.at(2).toInt();
+    QCOMPARE(emittedSpec, QString("LineA#0#chr1:50000-150000"));
+
+    auto parsed = graph::GenomicRegion::parse(emittedSpec);
+    QVERIFY(parsed.has_value());
+    if (auto sliceErr = g_assemblyGraph->sliceGbzRegion(*parsed, static_cast<uint32_t>(emittedCtx),
+                                                        emittedSnarl, 500000)) {
+        QFAIL(bandage::toString(std::move(sliceErr)).c_str());
+    }
+    QCOMPARE(g_assemblyGraph->m_nodeCount, 5);
+    g_assemblyGraph->markNodesToDraw(graph::Scope::aroundRegion(emittedSpec), {});
+    auto layout = GraphLayoutWorker(1, false, 50.0).layoutGraph(*g_assemblyGraph);
+    QVERIFY(layout.size() > 0);
+    BandageGraphicsScene scene;
+    scene.addGraphicsItemsToScene(*g_assemblyGraph, layout);
+    QVERIFY(!scene.items().isEmpty());
+
+    dlg.startEdit()->setText("15000");
+    dlg.endEdit()->setText("25000");
+    dlg.plotButton()->click();
+    QCOMPARE(plotSpy.count(), 1);
+    const QString secondSpec = plotSpy.takeFirst().at(0).toString();
+    auto parsed2 = graph::GenomicRegion::parse(secondSpec);
+    QVERIFY(parsed2.has_value());
+    if (auto sliceErr = g_assemblyGraph->sliceGbzRegion(*parsed2, 0, 2, 500000))
+        QFAIL(bandage::toString(std::move(sliceErr)).c_str());
+    QCOMPARE(g_assemblyGraph->m_nodeCount, 4);
+}
+#endif
 
 QTEST_MAIN(BandageTests)
 #include "bandagetests.moc"
