@@ -55,6 +55,7 @@ set(LIB_SOURCES
     ui/dialogs/myprogressdialog.cpp
     ui/nodewidthvisualaid.cpp
     ui/dialogs/pathspecifydialog.cpp
+    ui/dialogs/qtlbrowserdialog.cpp
     ui/dialogs/querypathsdialog.cpp
     ui/dialogs/settingsdialog.cpp
     ui/widgets/verticallabel.cpp
