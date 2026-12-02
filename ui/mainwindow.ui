@@ -732,6 +732,11 @@ When in double mode, you can include '+' or '-' at the end of the node name to s
                   <string>Around connected component</string>
                  </property>
                 </item>
+                <item>
+                 <property name="text">
+                  <string>Around genomic region</string>
+                 </property>
+                </item>
                </widget>
               </item>
               <item row="0" column="1">
