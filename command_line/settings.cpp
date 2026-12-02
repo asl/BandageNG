@@ -19,6 +19,7 @@
 #include "CLI/Error.hpp"
 #include "commoncommandlinefunctions.h"
 
+#include "graph/genomicregion.h"
 #include "graph/graphscope.h"
 #include "graph/nodecolorer.h"
 #include "program/colormap.h"
@@ -211,17 +212,19 @@ static CLI::App *addGraphScopeSettings(CLI::App &app) {
     // CLI11 runs transforms in reverse registration order, so register the
     // aroundblast→aroundhits normalizer after CheckedTransformer so it runs first.
     scope->add_option("--scope", g_settings->graphScope,
-                      "Graph scope, from one of the following options: entire, aroundnodes, aroundhits, depthrange, aroundcomponent "
+                      "Graph scope, from one of the following options: entire, aroundnodes, aroundpaths, aroundwalks, aroundhits, depthrange, aroundcomponent, aroundregion "
                       "(aroundblast is a BLAST-only alias for aroundhits)")
             ->transform(CLI::CheckedTransformer(
                 std::vector<std::pair<std::string, GraphScope>>{
                     {"entire", GraphScope::WHOLE_GRAPH},
                     {"aroundnodes", GraphScope::AROUND_NODE},
-                    // FIXME: paths!
+                    {"aroundpaths", GraphScope::AROUND_PATHS},
+                    {"aroundwalks", GraphScope::AROUND_WALKS},
                     {"aroundhits", GraphScope::AROUND_QUERY_HITS},
                     {"aroundblast", GraphScope::AROUND_QUERY_HITS},
                     {"depthrange", GraphScope::DEPTH_RANGE},
-                    {"aroundcomponent", GraphScope::AROUND_COMPONENT}}))
+                    {"aroundcomponent", GraphScope::AROUND_COMPONENT},
+                    {"aroundregion", GraphScope::AROUND_REGION}}))
             ->transform([](std::string s) {
                 if (s == "aroundblast") {
                     g_settings->aroundBlastScopeAlias = true;
@@ -238,12 +241,32 @@ static CLI::App *addGraphScopeSettings(CLI::App &app) {
             ->check(CLI::ExistingFile);
     scope->add_option("--nodes", g_settings->startingNodes, "A comma-separated list of starting nodes for the aroundnodes and aroundcomponent scopes (default: none)")
             ->capture_default_str();
-    scope->add_option("--path", g_settings->startingPaths, "A comma-separated list of path names used as seeds for the aroundcomponent scope (default: none)")
+    scope->add_option("--path", g_settings->startingPaths, "A comma-separated list of path names used as seeds for the aroundpaths and aroundcomponent scopes (default: none)")
             ->capture_default_str();
-    scope->add_option("--walk", g_settings->startingWalks, "A comma-separated list of walk names used as seeds for the aroundcomponent scope (default: none)")
+    scope->add_option("--walk", g_settings->startingWalks, "A comma-separated list of walk names used as seeds for the aroundwalks and aroundcomponent scopes (default: none)")
+            ->capture_default_str();
+    scope->add_option("--region", g_settings->startingRegion,
+                      "Genomic region [sample#[hap#]]contig:start-end (or center+-halfwin) for the aroundregion scope (default: none)")
+            ->capture_default_str();
+    add_setting(*scope, "--context-bp", g_settings->regionContextBp,
+                "Flanking sequence context in bp around --region for GBZ slicing");
+    scope->add_option("--snarls", g_settings->regionSnarlMode,
+                      "Snarl inclusion mode around sliced GBZ regions: none, contained, overlapping")
+            ->transform(CLI::CheckedTransformer(
+                std::vector<std::pair<std::string, int>>{
+                    {"none", 0},
+                    {"contained", 1},
+                    {"overlapping", 2}}))
+            ->default_val("none");
+    scope->add_option("--max-slice-nodes", g_settings->maxSliceNodes,
+                      "Maximum number of nodes allowed when slicing a GBZ genomic region (default: 500000)")
+            ->check(CLI::Range(1, 10000000))
             ->capture_default_str();
 
     scope->callback([scope]() {
+        if (!g_settings->startingRegion.trimmed().isEmpty() && !scope->count("--scope"))
+            g_settings->graphScope = AROUND_REGION;
+
         switch (g_settings->graphScope) {
             default:
                 break;
@@ -251,6 +274,16 @@ static CLI::App *addGraphScopeSettings(CLI::App &app) {
                 if (g_settings->startingNodes.isEmpty())
                     throw CLI::ValidationError("Bandage-NG error",
                                                "A list of starting nodes must be given with the --nodes option\nwhen the aroundnodes scope is used.");
+                break;
+            case AROUND_PATHS:
+                if (g_settings->startingPaths.isEmpty())
+                    throw CLI::ValidationError("Bandage-NG error",
+                                               "A path name must be given with the --path option\nwhen the aroundpaths scope is used.");
+                break;
+            case AROUND_WALKS:
+                if (g_settings->startingWalks.isEmpty())
+                    throw CLI::ValidationError("Bandage-NG error",
+                                               "A walk name must be given with the --walk option\nwhen the aroundwalks scope is used.");
                 break;
             case AROUND_COMPONENT:
                 if (g_settings->startingNodes.isEmpty() &&
@@ -268,6 +301,13 @@ static CLI::App *addGraphScopeSettings(CLI::App &app) {
                 if (!scope->count("--mindepth") || !scope->count("--maxdepth"))
                     throw CLI::ValidationError("Bandage-NG error",
                                                "A depth range must be given with the --mindepth and\n--maxdepth options when the depthrange scope is used.");
+                break;
+            case AROUND_REGION:
+                if (g_settings->startingRegion.trimmed().isEmpty())
+                    throw CLI::ValidationError("Bandage-NG error",
+                                               "A genomic region must be given with the --region option\nwhen the aroundregion scope is used.");
+                if (auto parsed = graph::GenomicRegion::parse(g_settings->startingRegion); !parsed)
+                    throw CLI::ValidationError("Bandage-NG error", parsed.error());
                 break;
         }
 
