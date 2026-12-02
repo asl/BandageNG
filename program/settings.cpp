@@ -58,6 +58,11 @@ Settings::Settings()
     startingNodes = "";
     startingPaths = "";
     startingWalks = "";
+    startingRegion = "";
+    regionContextBp = IntSetting(1000, 0, 1000000);
+    regionSnarlMode = 0;
+    maxDirectGbzNodes = 200000;
+    maxSliceNodes = 500000;
     queryFilename = "";
     unnamedQueryDefaultName = "unnamed";
 

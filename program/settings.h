@@ -129,6 +129,11 @@ public:
     QString startingNodes;
     QString startingPaths;
     QString startingWalks;
+    QString startingRegion;
+    IntSetting regionContextBp;
+    int regionSnarlMode = 0;
+    int maxDirectGbzNodes = 200000;
+    int maxSliceNodes = 500000;
     QString queryFilename;
     search::GraphSearchKind graphSearcher = search::BLAST;
     // True when CLI --scope aroundblast was used (compat alias; requires BLAST).

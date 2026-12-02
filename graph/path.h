@@ -122,9 +122,13 @@ private:
 
 struct Walk {
     std::string sampleId;
-    unsigned seqStart, seqEnd;
-    unsigned hapIndex;
+    uint64_t seqStart = 0;
+    uint64_t seqEnd = 0;
+    unsigned hapIndex = 0;
     Path walk;
+    std::string seqId;
+    bool hasSeqStart = false;
+    bool hasSeqEnd = false;
 };
 
 #endif // PATH_H

@@ -24,6 +24,12 @@
 
 #include "io/gfa.h"
 #include "io/fileutils.h"
+#include "graph/graphscope.h"
+#include "program/settings.h"
+#ifdef BANDAGE_ENABLE_GBZ
+#include "graph/genomicregion.h"
+#include "io/gbz_session.h"
+#endif
 
 #include "seq/sequence.hpp"
 
@@ -702,14 +708,39 @@ namespace io {
                                                + record.SeqId + "', cannot reconstruct path through the graph");
             }
 
-            unsigned len = p.getLength();
-            unsigned seqStart = record.SeqStart ? *record.SeqStart : 0;
-            unsigned seqEnd = record.SeqEnd ? *record.SeqEnd : len;
+            uint64_t len = static_cast<uint64_t>(std::max<int>(0, p.getLength()));
+            uint64_t seqStart = record.SeqStart ? *record.SeqStart : 0;
+            uint64_t seqEnd = record.SeqEnd ? *record.SeqEnd : (seqStart + len);
 
-            graph.m_deBruijnGraphWalks.emplace(record.SeqId,
+            std::string walkKey = std::string(record.SampleId) + "#"
+                                + std::to_string(record.HapIndex) + "#"
+                                + std::string(record.SeqId);
+            if (graph.m_deBruijnGraphWalks.find(walkKey) != graph.m_deBruijnGraphWalks.end()) {
+                if (record.SeqStart || record.SeqEnd) {
+                    std::string rangedKey = walkKey + ":" + std::to_string(seqStart) + "-" + std::to_string(seqEnd);
+                    if (graph.m_deBruijnGraphWalks.find(rangedKey) == graph.m_deBruijnGraphWalks.end()) {
+                        walkKey = std::move(rangedKey);
+                    } else {
+                        int suffix = 2;
+                        while (graph.m_deBruijnGraphWalks.find(rangedKey + "#" + std::to_string(suffix)) != graph.m_deBruijnGraphWalks.end())
+                            ++suffix;
+                        walkKey = rangedKey + "#" + std::to_string(suffix);
+                    }
+                } else {
+                    int suffix = 2;
+                    while (graph.m_deBruijnGraphWalks.find(walkKey + "#" + std::to_string(suffix)) != graph.m_deBruijnGraphWalks.end())
+                        ++suffix;
+                    walkKey = walkKey + "#" + std::to_string(suffix);
+                }
+            }
+
+            graph.m_deBruijnGraphWalks.emplace(std::move(walkKey),
                                                Walk{std::string(record.SampleId),
                                                    seqStart, seqEnd, record.HapIndex,
-                                                   std::move(p)});
+                                                   std::move(p),
+                                                   std::string(record.SeqId),
+                                                   record.SeqStart.has_value(),
+                                                   record.SeqEnd.has_value()});
 
             return bandage::Error::success();
         }
@@ -1494,10 +1525,90 @@ namespace io {
         }
     };
 
+#ifdef BANDAGE_ENABLE_GBZ
+    class GbzAssemblyGraphBuilder : public AssemblyGraphBuilder {
+    public:
+        using AssemblyGraphBuilder::AssemblyGraphBuilder;
+
+        bandage::Error build(AssemblyGraph &graph) override {
+            graph.m_filename = fileName_;
+            auto sessionRes = io::GbzSession::open(fileName_);
+            if (!sessionRes)
+                return bandage::createStringError(sessionRes.error());
+
+            std::shared_ptr<io::GbzSession> session = std::move(*sessionRes);
+            graph.setGbzSession(session);
+
+            if (g_settings->graphScope == AROUND_REGION &&
+                !g_settings->startingRegion.trimmed().isEmpty()) {
+                auto regionRes = graph::GenomicRegion::parse(g_settings->startingRegion);
+                if (!regionRes)
+                    return bandage::createStringError(regionRes.error());
+
+                return graph.sliceGbzRegion(*regionRes,
+                                            uint32_t(g_settings->regionContextBp.val),
+                                            g_settings->regionSnarlMode,
+                                            uint64_t(g_settings->maxSliceNodes));
+            }
+
+            if (!session->isSqliteDb() &&
+                session->totalNodes() > 0 &&
+                session->totalNodes() <= uint64_t(g_settings->maxDirectGbzNodes)) {
+                auto subRes = session->extractEntire(uint64_t(g_settings->maxDirectGbzNodes));
+                if (!subRes)
+                    return bandage::createStringError(subRes.error());
+
+                return graph.populateFromGbzSubgraph(*subRes, /*isWindowSlice=*/false);
+            }
+
+            // Large .gbz or .gbz.db opened without an initial genomic region:
+            // keep session ready so GUI/CLI can slice dynamically without OOM.
+            return bandage::Error::success();
+        }
+    };
+#else
+    static bool checkFileIsGbzOrDb(const QString &fileName) {
+        QFileInfo info(fileName);
+        if (!info.isFile())
+            return false;
+        if (fileName.endsWith(".gbz", Qt::CaseInsensitive) ||
+            fileName.endsWith(".gbz.db", Qt::CaseInsensitive) ||
+            fileName.endsWith(".gbz-base", Qt::CaseInsensitive))
+            return true;
+        QFile f(fileName);
+        if (!f.open(QIODevice::ReadOnly))
+            return false;
+        QByteArray magic = f.read(16);
+        if (magic.startsWith("GBZ "))
+            return true;
+        return magic == QByteArray("SQLite format 3\0", 16) &&
+               fileName.endsWith(".db", Qt::CaseInsensitive);
+    }
+
+    class GbzDisabledAssemblyGraphBuilder : public AssemblyGraphBuilder {
+    public:
+        using AssemblyGraphBuilder::AssemblyGraphBuilder;
+
+        bandage::Error build(AssemblyGraph &) override {
+            return bandage::createStringError(
+                "This build of BandageNG was compiled without GBZ support (rebuild with -DBANDAGE_ENABLE_GBZ=ON).");
+        }
+    };
+#endif
+
     std::unique_ptr<AssemblyGraphBuilder>
     AssemblyGraphBuilder::get(const QString &fullFileName) {
         std::unique_ptr<AssemblyGraphBuilder> res;
 
+#ifdef BANDAGE_ENABLE_GBZ
+        if (io::GbzSession::isGbzOrDbFile(fullFileName))
+            res.reset(new GbzAssemblyGraphBuilder(fullFileName));
+        else
+#else
+        if (checkFileIsGbzOrDb(fullFileName))
+            res.reset(new GbzDisabledAssemblyGraphBuilder(fullFileName));
+        else
+#endif
         if (checkFileIsGfa(fullFileName))
             res.reset(new GFAAssemblyGraphBuilder(fullFileName));
         else if (checkFileIsLoganCompressed(fullFileName))
