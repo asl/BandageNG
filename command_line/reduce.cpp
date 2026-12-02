@@ -76,7 +76,7 @@ int handleReduceCmd(QApplication *app,
                               g_settings->minDepthRange, g_settings->maxDepthRange,
                               &g_graphSearch->queries(), "all",
                               g_settings->startingPaths, g_settings->nodeDistance,
-                              g_settings->startingWalks);
+                              g_settings->startingWalks, g_settings->startingRegion);
     auto startingNodes = graph::getStartingNodes(*g_assemblyGraph, scope);
     if (!startingNodes) {
         writeTextError(err, startingNodes.takeError());

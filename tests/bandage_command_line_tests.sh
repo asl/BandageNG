@@ -304,8 +304,8 @@ test_exit_code "$bandagepath --version" 0
 
 # BandageNG incorrect settings tests
 test_all "$bandagepath --abc" 109 "" "The following argument was not expected: --abc Run with --help or --helpall for more information."
-test_all "$bandagepath --scope" 114 "" "--scope: 1 required SCOPE:value in {entire->0,aroundnodes->1,aroundhits->4,aroundblast->4,depthrange->5,aroundcomponent->6} OR {0,1,4,4,5,6} missing Run with --help or --helpall for more information."
-test_all "$bandagepath --scope abc" 105 "" "--scope: Check abc value in {entire->0,aroundnodes->1,aroundhits->4,aroundblast->4,depthrange->5,aroundcomponent->6} OR {0,1,4,4,5,6} FAILED Run with --help or --helpall for more information."
+test_all "$bandagepath --scope" 114 "" "--scope: 1 required SCOPE:value in {entire->0,aroundnodes->1,aroundpaths->2,aroundwalks->3,aroundhits->4,aroundblast->4,depthrange->5,aroundcomponent->6,aroundregion->7} OR {0,1,2,3,4,4,5,6,7} missing Run with --help or --helpall for more information."
+test_all "$bandagepath --scope abc" 105 "" "--scope: Check abc value in {entire->0,aroundnodes->1,aroundpaths->2,aroundwalks->3,aroundhits->4,aroundblast->4,depthrange->5,aroundcomponent->6,aroundregion->7} OR {0,1,2,3,4,4,5,6,7} FAILED Run with --help or --helpall for more information."
 test_all "$bandagepath --nodes" 114 "" "--nodes: 1 required TEXT missing Run with --help or --helpall for more information."
 test_all "$bandagepath --scope aroundcomponent" 105 "" "Bandage-NG error: At least one of --nodes, --path or --walk must be given when the aroundcomponent scope is used. Run with --help or --helpall for more information."
 test_all "$bandagepath --distance" 114 "" "--distance: 1 required INT:INT in [0 - 100] missing Run with --help or --helpall for more information."
@@ -425,6 +425,65 @@ fi
 check_querypaths_tsv minimap2 "$bandagepath" querypaths inputs/test_search.gfa inputs/test_search_nucl.fasta tmp/qp --searcher minimap2 --searchp="-x sr --for-only"
 check_querypaths_tsv hmmer "$bandagepath" querypaths inputs/test_search.gfa tmp/nucl.hmm tmp/qp --searcher hmmer --maxevprod off
 rm -f tmp/nucl.hmm tmp/nucl.sto
+
+# GBZ / GBZ-base dynamic slicing & index-gbz regression tests
+test_all "$bandagepath --scope aroundregion" 105 "" "Bandage-NG error: A genomic region must be given with the --region option when the aroundregion scope is used. Run with --help or --helpall for more information."
+
+if $bandagepath index-gbz --list-paths inputs/test_qtl_cactus.gbz | grep -q "^GRCh38#0#chr1" && \
+   $bandagepath index-gbz --list-paths inputs/test_qtl_pggb.gbz | grep -q "^LineA#0#chr1"; then
+    echo "PASS: $bandagepath index-gbz --list-paths"
+    passes=$((passes+1))
+else
+    echo "FAIL: $bandagepath index-gbz --list-paths"
+    fails=$((fails+1))
+fi
+
+if $bandagepath index-gbz inputs/test_qtl_pggb.gbz tmp/pggb.gbz.db >/dev/null 2>tmp/idx.stderr && \
+   [[ -s tmp/pggb.gbz.db ]]; then
+    echo "PASS: $bandagepath index-gbz inputs/test_qtl_pggb.gbz tmp/pggb.gbz.db"
+    passes=$((passes+1))
+else
+    echo "FAIL: $bandagepath index-gbz inputs/test_qtl_pggb.gbz tmp/pggb.gbz.db"
+    fails=$((fails+1))
+fi
+
+$bandagepath info tmp/pggb.gbz.db --tsv >tmp/db_noreg.out 2>tmp/db_noreg.err
+db_noreg_rc=$?
+if [[ $db_noreg_rc -eq 1 ]] && grep -q "^Bandage-NG error:" tmp/db_noreg.err; then
+    echo "PASS: $bandagepath info tmp/pggb.gbz.db --tsv (requires --region)"
+    passes=$((passes+1))
+else
+    echo "FAIL: $bandagepath info tmp/pggb.gbz.db --tsv (rc=$db_noreg_rc)"
+    fails=$((fails+1))
+fi
+
+if $bandagepath info inputs/test_qtl_pggb.gbz --region "LineA#0#chr1:95000-105000" --context-bp 0 --snarls overlapping --tsv >tmp/gbz_info.out 2>tmp/gbz_info.err && \
+   $bandagepath info tmp/pggb.gbz.db --region "LineA#0#chr1:95000-105000" --context-bp 0 --snarls overlapping --tsv >tmp/db_info.out 2>tmp/db_info.err && \
+   grep -q $'^inputs/test_qtl_pggb.gbz\t5\t6\t' tmp/gbz_info.out && \
+   grep -q $'^tmp/pggb.gbz.db\t5\t6\t' tmp/db_info.out; then
+    echo "PASS: $bandagepath info .gbz and .gbz.db --region dynamic slice parity"
+    passes=$((passes+1))
+else
+    echo "FAIL: $bandagepath info .gbz and .gbz.db --region dynamic slice parity"
+    fails=$((fails+1))
+fi
+
+if $bandagepath image inputs/test_qtl_cactus.gbz tmp/qtl_cactus.svg --region "GRCh38#0#chr1:15000-25000" --snarls overlapping >/dev/null 2>&1 && \
+   [[ -s tmp/qtl_cactus.svg ]] && \
+   $bandagepath image tmp/pggb.gbz.db tmp/qtl_db.png --region "LineA#0#chr1:95000-105000" --snarls overlapping >/dev/null 2>&1 && \
+   [[ -s tmp/qtl_db.png ]] && \
+   $bandagepath layout inputs/test_qtl_cactus.gbz tmp/qtl_layout.tsv --region "GRCh38#0#chr1:15000-25000" --snarls overlapping >/dev/null 2>&1 && \
+   [[ -s tmp/qtl_layout.tsv ]] && \
+   $bandagepath reduce inputs/test_qtl_cactus.gbz tmp/qtl_slice.gfa --region "GRCh38#0#chr1:175000-185000" --snarls overlapping >/dev/null 2>&1 && \
+   grep -q $'^S\t9\t' tmp/qtl_slice.gfa; then
+    echo "PASS: $bandagepath image/layout/reduce .gbz and .gbz.db --region"
+    passes=$((passes+1))
+else
+    echo "FAIL: $bandagepath image/layout/reduce .gbz and .gbz.db --region"
+    fails=$((fails+1))
+fi
+
+rm -f tmp/pggb.gbz.db tmp/pggb.gbz.db-* tmp/idx.stderr tmp/db_noreg.out tmp/db_noreg.err tmp/gbz_info.out tmp/gbz_info.err tmp/db_info.out tmp/db_info.err tmp/qtl_cactus.svg tmp/qtl_db.png tmp/qtl_layout.tsv tmp/qtl_slice.gfa
 
 rmdir tmp
 
