@@ -19,9 +19,13 @@
 #include "assemblygraph.h"
 #include "debruijnedge.h"
 #include "graph/debruijnnode.h"
+#include "graph/genomicregion.h"
 #include "parallel_hashmap/phmap.h"
 #include "path.h"
 #include "io.h"
+#ifdef BANDAGE_ENABLE_GBZ
+#include "io/gbz_session.h"
+#endif
 #include "program/llvm.h"
 #include "graphicsitemedge.h"
 #include "graphicsitemnode.h"
@@ -84,7 +88,14 @@ template<typename T> double getValueUsingFractionalIndex(const std::vector<T> &v
     return piece1 * (1.0 - fractionalPart) + piece2 * fractionalPart;
 }
 
-void AssemblyGraph::cleanUp() {
+static void releaseGraphUsers() {
+    if (g_memory)
+        g_memory->clearGraphSpecificMemory();
+    if (g_settings && g_settings->nodeColorer)
+        g_settings->nodeColorer->reset();
+}
+
+void AssemblyGraph::cleanUp(bool keepGbzSession) {
     m_deBruijnGraphPaths.clear();
     m_deBruijnGraphWalks.clear();
 
@@ -113,10 +124,141 @@ void AssemblyGraph::cleanUp() {
     m_nodeCSVData.clear();
     m_csvHeaders.clear();
     m_depthTag.clear();
-    m_filename.clear();
+    if (!keepGbzSession) {
+        m_filename.clear();
+        m_gbzSession.reset();
+    }
+    m_gbzWindowActive = false;
     m_sequencesLoadedFromFasta = NOT_READY;
 
     clearGraphInfo();
+}
+
+void AssemblyGraph::setGbzSession(std::shared_ptr<io::GbzSession> session) {
+    m_gbzSession = std::move(session);
+}
+
+bandage::Error AssemblyGraph::populateFromGbzSubgraph(const io::GbzSubgraph &subgraph,
+                                                      bool isWindowSlice) {
+#ifdef BANDAGE_ENABLE_GBZ
+    cleanUp(/*keepGbzSession=*/true);
+    m_gbzWindowActive = isWindowSlice;
+    m_depthTag = "HC";
+
+    for (const auto &node : subgraph.nodes) {
+        std::string baseName = std::to_string(node.id);
+        std::string posName = baseName + "+";
+        if (m_deBruijnGraphNodes.find(posName) != m_deBruijnGraphNodes.end())
+            continue;
+
+        Sequence seq{node.sequence};
+        float depth = std::max(1.0f, static_cast<float>(node.hapCount));
+        auto *dbNode = new DeBruijnNode(baseName, depth, seq);
+        m_deBruijnGraphNodes.emplace(std::move(posName), dbNode);
+        m_deBruijnGraphNodes.emplace(baseName + "-", dbNode);
+    }
+
+    for (const auto &edge : subgraph.edges) {
+        std::string fromName = std::to_string(edge.fromId) + (edge.fromRev ? '-' : '+');
+        std::string toName = std::to_string(edge.toId) + (edge.toRev ? '-' : '+');
+        createDeBruijnEdge(fromName, toName, 0, EXACT_OVERLAP);
+    }
+
+    for (const auto &w : subgraph.walks) {
+        std::vector<OrientedNode> walkNodes;
+        walkNodes.reserve(w.steps.size());
+        bool valid = true;
+        for (const auto &st : w.steps) {
+            std::string nName = std::to_string(st.nodeId) + (st.isRev ? '-' : '+');
+            OrientedNode on = orientedNode(nName);
+            if (!on) {
+                valid = false;
+                break;
+            }
+            walkNodes.push_back(on);
+        }
+        if (!valid || walkNodes.empty())
+            continue;
+
+        Path p = Path::makeFromOrderedNodes(walkNodes, false);
+        if (p.nodes().size() != walkNodes.size())
+            continue;
+
+        std::string sample = w.sample.empty() ? "unknown" : w.sample;
+        std::string contig = w.contig.empty() ? "unknown" : w.contig;
+        uint64_t len = static_cast<uint64_t>(std::max<int>(0, p.getLength()));
+        uint64_t seqStart = w.hasCoords ? w.seqStart : 0;
+        uint64_t seqEnd = w.hasCoords ? w.seqEnd : (seqStart + len);
+
+        std::string baseKey = sample + "#" + std::to_string(w.haplotype) + "#" + contig;
+        std::string walkKey = baseKey;
+        if (m_deBruijnGraphWalks.find(walkKey) != m_deBruijnGraphWalks.end()) {
+            if (w.hasCoords) {
+                std::string rangedKey = baseKey + ":" + std::to_string(seqStart) + "-" + std::to_string(seqEnd);
+                if (m_deBruijnGraphWalks.find(rangedKey) == m_deBruijnGraphWalks.end()) {
+                    walkKey = std::move(rangedKey);
+                } else {
+                    int suffix = 2;
+                    while (m_deBruijnGraphWalks.find(rangedKey + "#" + std::to_string(suffix)) != m_deBruijnGraphWalks.end())
+                        ++suffix;
+                    walkKey = rangedKey + "#" + std::to_string(suffix);
+                }
+            } else {
+                int suffix = 2;
+                while (m_deBruijnGraphWalks.find(baseKey + "#" + std::to_string(suffix)) != m_deBruijnGraphWalks.end())
+                    ++suffix;
+                walkKey = baseKey + "#" + std::to_string(suffix);
+            }
+        }
+
+        m_deBruijnGraphWalks.emplace(std::move(walkKey),
+                                     Walk{std::move(sample),
+                                          seqStart, seqEnd,
+                                          static_cast<unsigned>(w.haplotype),
+                                          std::move(p),
+                                          std::move(contig),
+                                          w.hasCoords,
+                                          w.hasCoords});
+    }
+
+    determineGraphInfo();
+    releaseGraphUsers();
+    return bandage::Error::success();
+#else
+    (void)subgraph;
+    (void)isWindowSlice;
+    return bandage::createStringError("This build of BandageNG was compiled without GBZ support.");
+#endif
+}
+
+bandage::Error AssemblyGraph::sliceGbzRegion(const graph::GenomicRegion &region,
+                                             uint32_t contextBp,
+                                             int snarlMode,
+                                             uint64_t maxNodes) {
+#ifdef BANDAGE_ENABLE_GBZ
+    if (!m_gbzSession)
+        return bandage::createStringError("No GBZ / GBZ-base session is open.");
+
+    auto subOrErr = m_gbzSession->extractRegion(
+        region.sample,
+        region.haplotype,
+        region.contig,
+        region.start,
+        region.end,
+        contextBp,
+        static_cast<io::GbzSnarlMode>(snarlMode),
+        maxNodes);
+    if (!subOrErr)
+        return bandage::createStringError(subOrErr.error());
+
+    return populateFromGbzSubgraph(*subOrErr, /*isWindowSlice=*/true);
+#else
+    (void)region;
+    (void)contextBp;
+    (void)snarlMode;
+    (void)maxNodes;
+    return bandage::createStringError("This build of BandageNG was compiled without GBZ support.");
+#endif
 }
 
 //The function returns a node name, replacing "+" at the end with "-" or
@@ -452,6 +594,13 @@ AssemblyGraph::StorageAccount AssemblyGraph::storageAccount() const {
 
 void AssemblyGraph::determineGraphInfo()
 {
+    if (m_deBruijnGraphNodes.empty()) {
+        clearGraphInfo();
+        m_nodeCount = 0;
+        m_edgeCount = 0;
+        return;
+    }
+
     m_shortestContig = std::numeric_limits<long long>::max();
     m_longestContig = 0;
     int nodeCount = 0;
@@ -713,10 +862,7 @@ QString AssemblyGraph::getNodeNameFromString(QString string) const
         return nodeName + "+";
 }
 
-static void releaseGraphUsers() {
-    g_memory->clearGraphSpecificMemory();
-    g_settings->nodeColorer->reset();
-}
+static void releaseGraphUsers(); // defined above
 
 bandage::Expected<GraphLoadInfo> AssemblyGraph::loadGraphFromFile(const QString& filename) {
     cleanUp();
@@ -747,7 +893,8 @@ bandage::Expected<GraphLoadInfo> AssemblyGraph::loadGraphFromFile(const QString&
 //is not WHOLE_GRAPH.
 void AssemblyGraph::markNodesToDraw(const graph::Scope &scope,
                                     const std::vector<OrientedNode> &startingNodes) {
-    if (scope.graphScope() == WHOLE_GRAPH) {
+    if (scope.graphScope() == WHOLE_GRAPH ||
+        (scope.graphScope() == AROUND_REGION && m_gbzWindowActive)) {
         for (OrientedNode positive : canonical_nodes()) {
             // Single mode draws the positive orientation. Double mode draws both.
             positive.setAsDrawn();
@@ -2124,4 +2271,18 @@ QColor AssemblyGraph::getCustomColourForDisplay(OrientedNode node) const {
         hasCustomColour(node.reverse()))
         return getCustomColour(node.reverse());
     return g_settings->defaultCustomNodeColour;
+}
+
+const Walk *AssemblyGraph::findWalk(const std::string &name) const {
+    if (auto it = m_deBruijnGraphWalks.find(name); it != m_deBruijnGraphWalks.end())
+        return &(*it);
+
+    for (const auto &walk : m_deBruijnGraphWalks) {
+        const std::string panSnKey =
+                walk.sampleId + "#" + std::to_string(walk.hapIndex) + "#" + walk.seqId;
+        if (walk.seqId == name || panSnKey == name)
+            return &walk;
+    }
+
+    return nullptr;
 }

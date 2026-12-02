@@ -36,6 +36,7 @@
 #include <QPair>
 #include <QObject>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -46,6 +47,15 @@ class DeBruijnEdge;
 class GraphicsItemNode;
 class MyProgressDialog;
 class BandageGraphicsScene;
+
+namespace io {
+    class GbzSession;
+    struct GbzSubgraph;
+}
+
+namespace graph {
+    struct GenomicRegion;
+}
 
 class AssemblyGraphError : public std::runtime_error {
   public:
@@ -226,6 +236,7 @@ public:
 
     // Walks
     tsl::htrie_map<char, Walk> m_deBruijnGraphWalks;
+    const Walk *findWalk(const std::string &name) const;
 
     int m_nodeCount;
     int m_edgeCount;
@@ -243,7 +254,20 @@ public:
     QString m_depthTag;
     SequencesLoadedFromFasta m_sequencesLoadedFromFasta;
 
-    void cleanUp();
+    std::shared_ptr<io::GbzSession> m_gbzSession;
+    bool m_gbzWindowActive = false;
+
+    void cleanUp(bool keepGbzSession = false);
+    void setGbzSession(std::shared_ptr<io::GbzSession> session);
+    [[nodiscard]] std::shared_ptr<io::GbzSession> gbzSession() const { return m_gbzSession; }
+    [[nodiscard]] bool hasGbzSession() const { return m_gbzSession != nullptr; }
+    [[nodiscard]] bool isGbzWindowActive() const { return m_gbzWindowActive; }
+    bandage::Error sliceGbzRegion(const graph::GenomicRegion &region,
+                                  uint32_t contextBp,
+                                  int snarlMode,
+                                  uint64_t maxNodes);
+    bandage::Error populateFromGbzSubgraph(const io::GbzSubgraph &subgraph,
+                                           bool isWindowSlice);
     struct MadeLink {
         DeBruijnEdge *edge = nullptr;
         // Set when the requested ends are the opposite direction from the stored ones.

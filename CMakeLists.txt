@@ -67,6 +67,7 @@ set(LIB_SOURCES
     graph/fastawriter.cpp
     graph/io.cpp
     graph/graphscope.cpp
+    graph/genomicregion.cpp
     graphsearch/graphsearch.cpp)
 
 set(FORMS

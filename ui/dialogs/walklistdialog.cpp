@@ -144,7 +144,7 @@ void WalkListModel::sort(int column, Qt::SortOrder order) {
         case Columns::SeqStart:
             std::sort(m_orderedWalks.begin(), m_orderedWalks.end(),
                       [order](const auto &lhs, const auto &rhs) {
-                          unsigned l = lhs.second->seqStart, r = rhs.second->seqStart;
+                          uint64_t l = lhs.second->seqStart, r = rhs.second->seqStart;
                           return order == Qt::SortOrder::AscendingOrder ?
                                  l < r : r < l;
                       });
@@ -152,7 +152,7 @@ void WalkListModel::sort(int column, Qt::SortOrder order) {
         case Columns::SeqEnd:
             std::sort(m_orderedWalks.begin(), m_orderedWalks.end(),
                       [order](const auto &lhs, const auto &rhs) {
-                          unsigned l = lhs.second->seqEnd, r = rhs.second->seqEnd;
+                          uint64_t l = lhs.second->seqEnd, r = rhs.second->seqEnd;
                           return order == Qt::SortOrder::AscendingOrder ?
                                  l < r : r < l;
                       });
@@ -212,9 +212,9 @@ QVariant WalkListModel::data(const QModelIndex &index, int role) const {
             case Columns::Length:
                 return entry.second->walk.getLength();
             case Columns::SeqStart:
-                return entry.second->seqStart;
+                return static_cast<qulonglong>(entry.second->seqStart);
             case Columns::SeqEnd:
-                return entry.second->seqEnd;
+                return static_cast<qulonglong>(entry.second->seqEnd);
             case Columns::NodePosition: {
                 if (m_node == nullptr)
                     return {};
