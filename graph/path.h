@@ -26,6 +26,7 @@
 #include <QList>
 #include <QString>
 
+#include <cstdint>
 #include <vector>
 
 class DeBruijnNode;
