@@ -25,6 +25,7 @@ namespace CLI {
 struct LayoutCmd {
     std::filesystem::path m_graph;
     std::filesystem::path m_layout;
+    bool m_progress = false;
 };
 
 CLI::App *addLayoutSubcommand(CLI::App &app,

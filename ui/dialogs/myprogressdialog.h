@@ -42,6 +42,9 @@ public:
 public slots:
     void setMaxValue(int max);
     void setValue(int value);
+    void setMessage(const QString &message);
+    // Sets the progress as value out of an arbitrary max (also switches the bar out of busy mode).
+    void setProgress(int value, int max, const QString &message);
 
 private:
     Ui::MyProgressDialog *ui;

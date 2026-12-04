@@ -26,22 +26,110 @@
 #include "ogdf/basic/Graph.h"
 #include "ogdf/basic/GraphAttributes.h"
 #include "ogdf/basic/Math.h"
+#include "ogdf/basic/basic.h"
 #include "ogdf/basic/simple_graph_alg.h"
 #include "ogdf/energybased/FMMMLayout.h"
+#include "ogdf/energybased/FastMultipoleEmbedder.h"
+#include "ogdf/energybased/fast_multipole_embedder/GalaxyMultilevel.h"
 #include "ogdf/energybased/fmmm/FMMMOptions.h"
 #include "ogdf/energybased/fmmm/MAARPacking.h"
 
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <cmath>
+#include <cstdint>
 #include <numeric>
 #include <vector>
 
 #include <QFutureSynchronizer>
+#include <QString>
 #include <QtConcurrent>
 
+#include <climits>
 #include <ctime>
+#include <functional>
+#include <mutex>
 #include <unordered_set>
+
+// Thread-safe progress accumulator. Progress is a (value, max) pair with
+// max = totalWork + 2: layout work advances value from 0 to totalWork, then the
+// packing step is reported at totalWork and the finalizing step at totalWork + 1.
+// Emission happens under the mutex, so a queued connection sees values in order
+// and the value never decreases.
+class ProgressTracker {
+public:
+    using Sink = std::function<void(int, int, const QString &)>;
+
+    ProgressTracker(uint64_t totalWork, Sink sink)
+            : m_total(std::min<uint64_t>(std::max<uint64_t>(totalWork, 1), INT_MAX - 2)),
+              m_max(static_cast<int>(m_total) + 2),
+              m_sink(std::move(sink)),
+              // Do not flood the consumer with more than ~500 updates between stages.
+              m_minStep(std::max<int>(1, m_max / 500)) {}
+
+    int max() const { return m_max; }
+    uint64_t total() const { return m_total; }
+
+    // Adds completed layout work (in node-count units).
+    void advance(uint64_t delta) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_done = std::min<uint64_t>(m_total, m_done + delta);
+        const int value = static_cast<int>(m_done);
+        if (value - m_lastValue >= m_minStep)
+            emitLocked(value);
+    }
+
+    // Switches to a new stage; always emitted, value never goes backwards.
+    void stage(const QString &message, uint64_t value) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_message = message;
+        emitLocked(static_cast<int>(std::min<uint64_t>(value, static_cast<uint64_t>(m_max))));
+    }
+
+private:
+    void emitLocked(int value) {
+        value = std::max(value, m_lastValue);
+        m_lastValue = value;
+        if (m_sink)
+            m_sink(value, m_max, m_message);
+    }
+
+    const uint64_t m_total;
+    const int m_max;
+    Sink m_sink;
+    const int m_minStep;
+    std::mutex m_mutex;
+    uint64_t m_done = 0;
+    int m_lastValue = -1;
+    QString m_message;
+};
+
+// Progress of a single connected component, expressed as a fraction of the
+// component's weight (its node count) and forwarded to the shared tracker.
+class ComponentProgress {
+public:
+    ComponentProgress(ProgressTracker *tracker, uint64_t weight)
+            : m_tracker(tracker), m_weight(weight) {}
+
+    void advanceTo(double fraction) {
+        if (!m_tracker)
+            return;
+        fraction = std::min(1.0, std::max(0.0, fraction));
+        const uint64_t target = static_cast<uint64_t>(std::llround(static_cast<double>(m_weight) * fraction));
+        if (target > m_done) {
+            m_tracker->advance(target - m_done);
+            m_done = target;
+        }
+    }
+
+    void finish() { advanceTo(1.0); }
+
+private:
+    ProgressTracker *m_tracker;
+    uint64_t m_weight;
+    uint64_t m_done = 0;
+};
 
 class GraphLayouter {
 public:
@@ -53,7 +141,8 @@ public:
     virtual ~GraphLayouter() = default;
     virtual void init() = 0;
     virtual void cancel() = 0;
-    virtual void run(ogdf::GraphAttributes &GA, const ogdf::EdgeArray<double> &edges) = 0;
+    virtual void run(ogdf::GraphAttributes &GA, const ogdf::EdgeArray<double> &edges,
+                     ComponentProgress *progress = nullptr) = 0;
 
 protected:
     int m_graphLayoutQuality;
@@ -87,7 +176,9 @@ public:
         m_layout.threshold(std::numeric_limits<double>::max());
     }
 
-    void run(ogdf::GraphAttributes &GA, const ogdf::EdgeArray<double> &edges) override {
+    // FMMMLayout has no progress hooks; the caller reports completion.
+    void run(ogdf::GraphAttributes &GA, const ogdf::EdgeArray<double> &edges,
+             ComponentProgress *) override {
         m_layout.call(GA, edges);
     }
 
@@ -142,14 +233,309 @@ private:
     ogdf::FMMMLayout m_layout;
 };
 
+class FMMEGraphLayout : public GraphLayouter {
+    using GalaxyMultilevel = ogdf::fast_multipole_embedder::GalaxyMultilevel;
+    using GalaxyMultilevelBuilder = ogdf::fast_multipole_embedder::GalaxyMultilevelBuilder;
+
+    struct MultilevelChain {
+        GalaxyMultilevel *finest = nullptr;
+        GalaxyMultilevel *coarsest = nullptr;
+
+        ~MultilevelChain() {
+            GalaxyMultilevel *level = coarsest;
+            while (level) {
+                GalaxyMultilevel *next = level->m_pFinerMultiLevel;
+                delete level->m_pNodeInfo;
+                delete level->m_pEdgeInfo;
+                if (level != finest)
+                    delete level->m_pGraph;
+                delete level;
+                level = next;
+            }
+        }
+    };
+
+public:
+    FMMEGraphLayout(int graphLayoutQuality,
+                    bool useLinearLayout,
+                    double graphLayoutComponentSeparation,
+                    double aspectRatio,
+                    int layoutSeed,
+                    const std::atomic<bool> *cancelFlag,
+                    uint32_t maxThreads = 0)
+            : GraphLayouter(graphLayoutQuality, useLinearLayout,
+                            graphLayoutComponentSeparation, aspectRatio, layoutSeed),
+              m_cancelFlag(cancelFlag),
+              m_maxThreads(maxThreads) {}
+
+    void init() override {
+        switch (m_graphLayoutQuality) {
+            case 0:
+                m_baseIterations = 8;
+                m_multipolePrecision = 2;
+                break;
+            case 1:
+                m_baseIterations = 20;
+                m_multipolePrecision = 3;
+                break;
+            case 2:
+                m_baseIterations = 40;
+                m_multipolePrecision = 4;
+                break;
+            case 3:
+                m_baseIterations = 80;
+                m_multipolePrecision = 5;
+                break;
+            case 4:
+            default:
+                m_baseIterations = 140;
+                m_multipolePrecision = 6;
+                break;
+        }
+    }
+
+    void cancel() override {
+        // Cancellation is driven via the shared atomic m_cancelFlag checked in
+        // coarsening, refinement, and inside FastMultipoleEmbedder kernels.
+    }
+
+    void run(ogdf::GraphAttributes &GA, const ogdf::EdgeArray<double> &edges,
+             ComponentProgress *progress) override {
+        if (isCancelled())
+            return;
+
+        const ogdf::Graph &G = GA.constGraph();
+        if (G.numberOfNodes() == 0)
+            return;
+        if (G.numberOfNodes() == 1) {
+            ogdf::node v = G.firstNode();
+            GA.x(v) = 0.0;
+            GA.y(v) = 0.0;
+            return;
+        }
+
+        const int seed = (m_layoutSeed < 0) ? static_cast<int>(clock()) : m_layoutSeed;
+        ogdf::setSeed(seed);
+
+        ogdf::NodeArray<float> nodeRadius(G);
+        for (ogdf::node v : G.nodes) {
+            const double w = GA.width(v);
+            const double h = GA.height(v);
+            nodeRadius[v] = static_cast<float>(std::hypot(w, h) * 0.5);
+        }
+
+        // Match FMMMLayout's BoundingCircle ideal edge length formula so FMME and
+        // FMMM components share the same visual scale.
+        ogdf::EdgeArray<double> idealEdgeLength(G);
+        for (ogdf::edge e : G.edges) {
+            const double baseLen = (edges[e] > 0.0) ? edges[e] : 1.0;
+            idealEdgeLength[e] = baseLen + nodeRadius[e->source()] + nodeRadius[e->target()];
+        }
+
+        constexpr int kCoarsestNodeBound = 25;
+        if (G.numberOfNodes() <= kCoarsestNodeBound || G.numberOfEdges() == 0) {
+            ogdf::EdgeArray<float> fmeEdgeLen(G);
+            for (ogdf::edge e : G.edges)
+                fmeEdgeLen[e] = static_cast<float>(idealEdgeLength[e] * 0.25);
+
+            ogdf::FastMultipoleEmbedder fme;
+            fme.setNumberOfThreads(m_maxThreads);
+            fme.setMultipolePrec(m_multipolePrecision);
+            fme.setRandomize(true);
+            fme.setNumIterations(iterationsForLevel(0));
+            fme.setStopCritForce(0.01);
+            fme.setCancelFlag(m_cancelFlag);
+            fme.call(GA, fmeEdgeLen, nodeRadius);
+
+            rescaleToIdealEdgeLength(G, GA, idealEdgeLength);
+            return;
+        }
+
+        // Declared before the per-level NodeArray/EdgeArray buffers so those
+        // buffers unregister from level graphs before MultilevelChain deletes them.
+        MultilevelChain chain;
+        chain.finest = new GalaxyMultilevel(const_cast<ogdf::Graph *>(&G));
+        chain.coarsest = chain.finest;
+
+        for (ogdf::node v : G.nodes) {
+            auto &nodeInfo = (*chain.finest->m_pNodeInfo)[v];
+            nodeInfo.mass = 1.0f;
+            nodeInfo.radius = nodeRadius[v];
+        }
+        for (ogdf::edge e : G.edges) {
+            (*chain.finest->m_pEdgeInfo)[e].length = static_cast<float>(idealEdgeLength[e]);
+        }
+
+        int numLevels = 1;
+        int currentLevelNr = 0;
+        GalaxyMultilevel *currentLevel = chain.finest;
+
+        GalaxyMultilevelBuilder builder;
+        while (!isCancelled() &&
+               currentLevel->m_pGraph->numberOfNodes() > kCoarsestNodeBound) {
+            const int prevNodes = currentLevel->m_pGraph->numberOfNodes();
+            GalaxyMultilevel *nextCoarse = builder.build(currentLevel);
+            if (nextCoarse->m_pGraph->numberOfNodes() >= prevNodes) {
+                delete nextCoarse->m_pNodeInfo;
+                delete nextCoarse->m_pEdgeInfo;
+                delete nextCoarse->m_pGraph;
+                delete nextCoarse;
+                currentLevel->m_pCoarserMultiLevel = nullptr;
+                break;
+            }
+            currentLevel = nextCoarse;
+            chain.coarsest = currentLevel;
+            ++numLevels;
+            ++currentLevelNr;
+        }
+
+        if (isCancelled())
+            return;
+
+        ogdf::NodeArray<float> nodeXPos1;
+        ogdf::NodeArray<float> nodeYPos1;
+        ogdf::NodeArray<float> nodeXPos2;
+        ogdf::NodeArray<float> nodeYPos2;
+        ogdf::EdgeArray<float> curEdgeLength;
+        ogdf::NodeArray<float> curNodeSize;
+
+        ogdf::NodeArray<float> *curX = &nodeXPos1;
+        ogdf::NodeArray<float> *curY = &nodeYPos1;
+        ogdf::NodeArray<float> *lastX = &nodeXPos2;
+        ogdf::NodeArray<float> *lastY = &nodeYPos2;
+
+        auto initLevel = [&](GalaxyMultilevel *level) {
+            const ogdf::Graph &levelG = *level->m_pGraph;
+            curX->init(levelG, 0.0f);
+            curY->init(levelG, 0.0f);
+            curEdgeLength.init(levelG, 1.0f);
+            curNodeSize.init(levelG, 1.0f);
+            for (ogdf::node v : levelG.nodes)
+                curNodeSize[v] = (*level->m_pNodeInfo)[v].radius;
+            for (ogdf::edge e : levelG.edges)
+                curEdgeLength[e] = (*level->m_pEdgeInfo)[e].length * 0.25f;
+        };
+
+        auto layoutLevel = [&](GalaxyMultilevel *level, int levelNr) {
+            ogdf::FastMultipoleEmbedder fme;
+            fme.setNumberOfThreads(m_maxThreads);
+            fme.setMultipolePrec(m_multipolePrecision);
+            fme.setRandomize(levelNr == (numLevels - 1));
+            fme.setNumIterations(iterationsForLevel(static_cast<uint32_t>(levelNr)));
+            fme.setStopCritForce(0.01);
+            fme.setCancelFlag(m_cancelFlag);
+            fme.call(*level->m_pGraph, *curX, *curY, curEdgeLength, curNodeSize);
+        };
+
+        // Estimated cost of each level: nodes * iterations. Levels are laid out
+        // coarsest first, so progress is the cumulative cost share of finished levels.
+        std::vector<double> levelCost(static_cast<size_t>(numLevels), 0.0);
+        double totalLevelCost = 0.0;
+        {
+            int nr = 0;
+            for (GalaxyMultilevel *level = chain.finest; level && nr < numLevels;
+                 level = level->m_pCoarserMultiLevel, ++nr) {
+                levelCost[static_cast<size_t>(nr)] =
+                        static_cast<double>(level->m_pGraph->numberOfNodes()) *
+                        iterationsForLevel(static_cast<uint32_t>(nr));
+                totalLevelCost += levelCost[static_cast<size_t>(nr)];
+            }
+        }
+        double finishedLevelCost = 0.0;
+        auto reportLevelDone = [&](int levelNr) {
+            finishedLevelCost += levelCost[static_cast<size_t>(levelNr)];
+            if (progress && totalLevelCost > 0.0)
+                progress->advanceTo(finishedLevelCost / totalLevelCost);
+        };
+
+        initLevel(currentLevel);
+        layoutLevel(currentLevel, currentLevelNr);
+        reportLevelDone(currentLevelNr);
+
+        constexpr float kLevelScaleFactor = 1.4f;
+        while (currentLevelNr > 0) {
+            currentLevel = currentLevel->m_pFinerMultiLevel;
+            std::swap(lastX, curX);
+            std::swap(lastY, curY);
+            --currentLevelNr;
+
+            initLevel(currentLevel);
+
+            const ogdf::Graph &levelG = *currentLevel->m_pGraph;
+            for (ogdf::node v : levelG.nodes) {
+                const auto &nodeInfo = (*currentLevel->m_pNodeInfo)[v];
+                const float x = (*lastX)[nodeInfo.parent] + static_cast<float>(ogdf::randomDouble(-1.0, 1.0));
+                const float y = (*lastY)[nodeInfo.parent] + static_cast<float>(ogdf::randomDouble(-1.0, 1.0));
+                (*curX)[v] = x * kLevelScaleFactor;
+                (*curY)[v] = y * kLevelScaleFactor;
+            }
+
+            // If cancelled, skip remaining force iterations while still propagating
+            // the last laid-out coarse positions down to the finest level.
+            if (!isCancelled()) {
+                layoutLevel(currentLevel, currentLevelNr);
+                reportLevelDone(currentLevelNr);
+            }
+        }
+
+        for (ogdf::node v : G.nodes) {
+            const double x = (*curX)[v];
+            const double y = (*curY)[v];
+            GA.x(v) = std::isfinite(x) ? x : 0.0;
+            GA.y(v) = std::isfinite(y) ? y : 0.0;
+        }
+        rescaleToIdealEdgeLength(G, GA, idealEdgeLength);
+    }
+
+private:
+    bool isCancelled() const {
+        return m_cancelFlag && m_cancelFlag->load(std::memory_order_relaxed);
+    }
+
+    uint32_t iterationsForLevel(uint32_t levelNr) const {
+        constexpr uint32_t kMaxLevelIterations = 500;
+        return std::min(m_baseIterations * (levelNr + 1), kMaxLevelIterations);
+    }
+
+    static void rescaleToIdealEdgeLength(const ogdf::Graph &G,
+                                         ogdf::GraphAttributes &GA,
+                                         const ogdf::EdgeArray<double> &idealEdgeLength) {
+        double sumReal = 0.0;
+        double sumIdeal = 0.0;
+        for (ogdf::edge e : G.edges) {
+            const ogdf::node u = e->source();
+            const ogdf::node v = e->target();
+            sumIdeal += idealEdgeLength[e];
+            sumReal += std::hypot(GA.x(u) - GA.x(v), GA.y(u) - GA.y(v));
+        }
+        if (sumReal <= 0.0 || !std::isfinite(sumReal) || !std::isfinite(sumIdeal))
+            return;
+
+        const double scale = sumIdeal / sumReal;
+        for (ogdf::node v : G.nodes) {
+            GA.x(v) *= scale;
+            GA.y(v) *= scale;
+        }
+    }
+
+    const std::atomic<bool> *m_cancelFlag = nullptr;
+    uint32_t m_maxThreads = 0;
+    uint32_t m_baseIterations = 60;
+    uint32_t m_multipolePrecision = 4;
+};
+
 GraphLayoutWorker::GraphLayoutWorker(int graphLayoutQuality, bool useLinearLayout,
                                      double graphLayoutComponentSeparation, double aspectRatio,
-                                     int layoutSeed)
+                                     int layoutSeed,
+                                     bool useFastLargeComponentLayout,
+                                     int fastLayoutComponentThreshold)
         : m_graphLayoutQuality(graphLayoutQuality),
           m_useLinearLayout(useLinearLayout),
           m_graphLayoutComponentSeparation(graphLayoutComponentSeparation),
           m_aspectRatio(aspectRatio),
-          m_layoutSeed(layoutSeed) {}
+          m_layoutSeed(layoutSeed),
+          m_useFastLargeComponentLayout(useFastLargeComponentLayout),
+          m_fastLayoutComponentThreshold(fastLayoutComponentThreshold) {}
 
 GraphLayoutWorker::~GraphLayoutWorker() = default;
 
@@ -608,9 +994,241 @@ rotateComponentsAndCalculateBoundingRectangles(
     return R;
 }
 
+struct SkylineSegment {
+    double x;
+    double y;
+    double width;
+};
+
+static bool packRectanglesSkylineForWidth(const std::vector<fmmm::Rectangle> &sortedRects,
+                                          double binWidth,
+                                          bool allowTipOver,
+                                          std::vector<fmmm::Rectangle> &placed,
+                                          double &outWidth,
+                                          double &outHeight) {
+    std::vector<SkylineSegment> skyline;
+    skyline.reserve(sortedRects.size() * 2);
+    skyline.push_back({0.0, 0.0, binWidth});
+
+    placed.clear();
+    placed.reserve(sortedRects.size());
+    outWidth = 0.0;
+    outHeight = 0.0;
+
+    constexpr double eps = 1e-9;
+
+    auto findBestPlacement = [&](double rw, double rh, double &bestX, double &bestY) -> bool {
+        if (rw > binWidth + eps)
+            return false;
+        bool found = false;
+        double minTop = std::numeric_limits<double>::infinity();
+        double minY = std::numeric_limits<double>::infinity();
+        const size_t nSeg = skyline.size();
+        for (size_t i = 0; i < nSeg; ++i) {
+            const double x = skyline[i].x;
+            if (x + rw > binWidth + eps)
+                break;
+            double y = skyline[i].y;
+            double rem = rw;
+            size_t j = i;
+            while (rem > eps && j < nSeg) {
+                if (skyline[j].y > y)
+                    y = skyline[j].y;
+                rem -= skyline[j].width;
+                ++j;
+            }
+            if (rem <= eps) {
+                const double top = y + rh;
+                if (y < minY - eps || (std::abs(y - minY) <= eps && top < minTop - eps)) {
+                    minY = y;
+                    minTop = top;
+                    bestX = x;
+                    bestY = y;
+                    found = true;
+                }
+            }
+        }
+        return found;
+    };
+
+    std::vector<SkylineSegment> nextSkyline;
+    nextSkyline.reserve(sortedRects.size() * 2);
+
+    for (const fmmm::Rectangle &orig : sortedRects) {
+        const double w0 = orig.get_width();
+        const double h0 = orig.get_height();
+
+        double x0 = 0.0, y0 = 0.0;
+        const bool ok0 = findBestPlacement(w0, h0, x0, y0);
+
+        double x1 = 0.0, y1 = 0.0;
+        bool ok1 = false;
+        if (allowTipOver && std::abs(w0 - h0) > eps)
+            ok1 = findBestPlacement(h0, w0, x1, y1);
+
+        if (!ok0 && !ok1)
+            return false;
+
+        bool useTipped = false;
+        if (!ok0) {
+            useTipped = true;
+        } else if (ok1) {
+            const double top0 = y0 + h0;
+            const double top1 = y1 + w0;
+            if (top1 < top0 - eps || (std::abs(top1 - top0) <= eps && y1 < y0 - eps))
+                useTipped = true;
+        }
+
+        fmmm::Rectangle r = orig;
+        double px = x0, py = y0, pw = w0, ph = h0;
+        if (useTipped) {
+            px = x1;
+            py = y1;
+            pw = h0;
+            ph = w0;
+            ogdf::DPoint newDlc;
+            newDlc.m_x = -r.get_old_dlc_position().m_y - r.get_height();
+            newDlc.m_y = r.get_old_dlc_position().m_x;
+            r.set_width(pw);
+            r.set_height(ph);
+            r.set_old_dlc_position(newDlc);
+            r.tipp_over();
+        }
+
+        r.set_new_dlc_position(ogdf::DPoint(px, py));
+        placed.push_back(r);
+
+        const double newTop = py + ph;
+        if (px + pw > outWidth)
+            outWidth = px + pw;
+        if (newTop > outHeight)
+            outHeight = newTop;
+
+        // Update skyline segments over [px, px + pw].
+        nextSkyline.clear();
+        const double pEnd = px + pw;
+        bool inserted = false;
+        for (const auto &seg : skyline) {
+            const double sEnd = seg.x + seg.width;
+            if (sEnd <= px + eps) {
+                nextSkyline.push_back(seg);
+            } else if (seg.x >= pEnd - eps) {
+                if (!inserted) {
+                    nextSkyline.push_back({px, newTop, pw});
+                    inserted = true;
+                }
+                nextSkyline.push_back(seg);
+            } else {
+                if (seg.x < px - eps)
+                    nextSkyline.push_back({seg.x, seg.y, px - seg.x});
+                if (!inserted) {
+                    nextSkyline.push_back({px, newTop, pw});
+                    inserted = true;
+                }
+                if (sEnd > pEnd + eps)
+                    nextSkyline.push_back({pEnd, seg.y, sEnd - pEnd});
+            }
+        }
+        if (!inserted)
+            nextSkyline.push_back({px, newTop, pw});
+
+        // Merge adjacent skyline segments with equal height.
+        skyline.clear();
+        for (const auto &seg : nextSkyline) {
+            if (!skyline.empty() && std::abs(skyline.back().y - seg.y) <= 1e-6) {
+                skyline.back().width += seg.width;
+            } else {
+                skyline.push_back(seg);
+            }
+        }
+    }
+
+    return true;
+}
+
+static bool packRectanglesSkyline(const RectangleList &inputR,
+                                  double aspectRatio,
+                                  RectangleList &outR,
+                                  double &outAspectRatioArea,
+                                  double &outBoundingArea) {
+    if (inputR.empty())
+        return false;
+
+    std::vector<fmmm::Rectangle> baseRects;
+    baseRects.reserve(static_cast<size_t>(inputR.size()));
+    double sumArea = 0.0;
+    double maxWidth = 0.0;
+    double minSideMax = 0.0;
+    for (const auto &r : inputR) {
+        baseRects.push_back(r);
+        sumArea += r.get_width() * r.get_height();
+        maxWidth = std::max(maxWidth, r.get_width());
+        minSideMax = std::max(minSideMax, std::min(r.get_width(), r.get_height()));
+    }
+
+    const double idealWidth = std::sqrt(sumArea * aspectRatio);
+    const double multipliers[] = {0.95, 1.00, 1.05, 1.10, 1.15, 1.20, 1.25};
+
+    bool foundAny = false;
+    outAspectRatioArea = std::numeric_limits<double>::infinity();
+    outBoundingArea = std::numeric_limits<double>::infinity();
+    std::vector<fmmm::Rectangle> bestPlaced;
+    std::vector<fmmm::Rectangle> candidatePlaced;
+
+    for (int sortMode = 0; sortMode < 3; ++sortMode) {
+        std::vector<fmmm::Rectangle> sorted = baseRects;
+        std::sort(sorted.begin(), sorted.end(), [sortMode](const fmmm::Rectangle &a, const fmmm::Rectangle &b) {
+            double ka = 0.0, kb = 0.0;
+            if (sortMode == 0) {
+                ka = a.get_width() * a.get_height();
+                kb = b.get_width() * b.get_height();
+            } else if (sortMode == 1) {
+                ka = a.get_height();
+                kb = b.get_height();
+            } else {
+                ka = std::max(a.get_width(), a.get_height());
+                kb = std::max(b.get_width(), b.get_height());
+            }
+            if (ka != kb)
+                return ka > kb;
+            return a.get_component_index() < b.get_component_index();
+        });
+
+        for (bool allowTip : {false, true}) {
+            const double minBinW = allowTip ? minSideMax : maxWidth;
+            for (double mult : multipliers) {
+                const double binW = std::max(minBinW, idealWidth * mult);
+                double W = 0.0, H = 0.0;
+                if (!packRectanglesSkylineForWidth(sorted, binW, allowTip, candidatePlaced, W, H))
+                    continue;
+                if (W <= 0.0 || H <= 0.0)
+                    continue;
+                const double boundingArea = W * H;
+                const double arArea = calculateArea(W, H, 1, aspectRatio);
+                if (arArea < outAspectRatioArea ||
+                    (arArea == outAspectRatioArea && boundingArea < outBoundingArea)) {
+                    outAspectRatioArea = arArea;
+                    outBoundingArea = boundingArea;
+                    bestPlaced = candidatePlaced;
+                    foundAny = true;
+                }
+            }
+        }
+    }
+
+    if (!foundAny)
+        return false;
+
+    outR.clear();
+    for (const auto &r : bestPlaced)
+        outR.pushBack(r);
+    return true;
+}
+
 static void reassembleDrawings(ogdf::GraphAttributes &GA,
                                double graphLayoutComponentSeparation, double aspectRatio,
-                               const ComponentNodes &nodesInCC) {
+                               const ComponentNodes &nodesInCC,
+                               int stepsForRotatingComponents = 50) {
 #if 0
     auto R =
             calculateBoundingRectanglesOfComponents(GA, nodesInCC,
@@ -618,14 +1236,57 @@ static void reassembleDrawings(ogdf::GraphAttributes &GA,
 #else
     auto R =
             rotateComponentsAndCalculateBoundingRectangles(GA, nodesInCC,
-                                                           graphLayoutComponentSeparation, aspectRatio);
+                                                           graphLayoutComponentSeparation, aspectRatio,
+                                                           stepsForRotatingComponents);
 #endif
 
-    double aspect_ratio_area, bounding_rectangles_area;
-    fmmm::MAARPacking().pack_rectangles_using_Best_Fit_strategy(R, aspectRatio,
-                                                                ogdf::FMMMOptions::PreSort::DecreasingHeight,
-                                                                ogdf::FMMMOptions::TipOver::NoGrowingRow,
-                                                                aspect_ratio_area, bounding_rectangles_area);
+    // Evaluate MAARPacking strategies and (for moderately-sized component counts)
+    // 2D Skyline packing, keeping the packing with the smallest aspect-ratio area
+    // (tie-breaking on bounding area). Skyline stacks shorter components vertically
+    // into unused shelf space instead of leaving wide white bands on the right.
+    RectangleList bestR;
+    double bestAspectRatioArea = std::numeric_limits<double>::infinity();
+    double bestBoundingArea = std::numeric_limits<double>::infinity();
+
+    const std::pair<ogdf::FMMMOptions::PreSort, ogdf::FMMMOptions::TipOver> strategies[] = {
+        {ogdf::FMMMOptions::PreSort::DecreasingHeight, ogdf::FMMMOptions::TipOver::NoGrowingRow},
+        {ogdf::FMMMOptions::PreSort::DecreasingWidth, ogdf::FMMMOptions::TipOver::NoGrowingRow},
+        {ogdf::FMMMOptions::PreSort::DecreasingHeight, ogdf::FMMMOptions::TipOver::Always},
+        {ogdf::FMMMOptions::PreSort::DecreasingWidth, ogdf::FMMMOptions::TipOver::Always},
+    };
+
+    const size_t numStrategies = (nodesInCC.size() > 1) ? std::size(strategies) : 1;
+    for (size_t s = 0; s < numStrategies; ++s) {
+        RectangleList candidateR = R;
+        double aspect_ratio_area = 0.0;
+        double bounding_rectangles_area = 0.0;
+        fmmm::MAARPacking().pack_rectangles_using_Best_Fit_strategy(
+                candidateR, aspectRatio,
+                strategies[s].first, strategies[s].second,
+                aspect_ratio_area, bounding_rectangles_area);
+        if (aspect_ratio_area < bestAspectRatioArea ||
+            (aspect_ratio_area == bestAspectRatioArea && bounding_rectangles_area < bestBoundingArea)) {
+            bestAspectRatioArea = aspect_ratio_area;
+            bestBoundingArea = bounding_rectangles_area;
+            bestR = std::move(candidateR);
+        }
+    }
+
+    if (nodesInCC.size() > 1) {
+        RectangleList skylineR;
+        double aspect_ratio_area = 0.0;
+        double bounding_rectangles_area = 0.0;
+        if (packRectanglesSkyline(R, aspectRatio, skylineR, aspect_ratio_area, bounding_rectangles_area)) {
+            if (aspect_ratio_area < bestAspectRatioArea ||
+                (aspect_ratio_area == bestAspectRatioArea && bounding_rectangles_area < bestBoundingArea)) {
+                bestAspectRatioArea = aspect_ratio_area;
+                bestBoundingArea = bounding_rectangles_area;
+                bestR = std::move(skylineR);
+            }
+        }
+    }
+
+    R = std::move(bestR);
 
     for (const auto &r: R) {
         int i = r.get_component_index();
@@ -682,22 +1343,67 @@ GraphLayout GraphLayoutWorker::layoutGraph(const AssemblyGraph &graph) {
     for (auto e : G.edges)
         edgesInCC[componentNumber[e->source()]].push_back(e);
 
-    for (size_t i = 0; i < numberOfComponents; ++i) {
-        m_state.emplace_back(new FMMGraphLayout(m_graphLayoutQuality,
-                                               m_useLinearLayout,
-                                               m_graphLayoutComponentSeparation,
-                                               m_aspectRatio,
-                                               m_layoutSeed));
-        m_state.back()->init();
+    // Threshold is in graph nodes (segments), not OGDF polyline points.
+    // Count each segment once even when both orientations are drawn.
+    std::vector<size_t> graphNodeCounts(numberOfComponents, 0);
+    for (const auto &entry : layout) {
+        OrientedNode node = entry.first;
+        if (entry.second.empty())
+            continue;
+        if (!node.isPositiveNode() && layout.contains(node.reverse()))
+            continue;
+        ++graphNodeCounts[static_cast<size_t>(componentNumber[entry.second.front()])];
+    }
+
+    const bool canUseFMME = m_useFastLargeComponentLayout && !m_useLinearLayout;
+    const size_t fmmeThreshold = static_cast<size_t>(std::max(1, m_fastLayoutComponentThreshold));
+
+    {
+        std::lock_guard<std::mutex> lock(m_stateMutex);
+        m_state.clear();
+        m_state.reserve(numberOfComponents);
+        for (size_t i = 0; i < numberOfComponents; ++i) {
+            if (canUseFMME && graphNodeCounts[i] >= fmmeThreshold) {
+                m_state.emplace_back(new FMMEGraphLayout(m_graphLayoutQuality,
+                                                         m_useLinearLayout,
+                                                         m_graphLayoutComponentSeparation,
+                                                         m_aspectRatio,
+                                                         m_layoutSeed,
+                                                         &m_cancelled));
+            } else {
+                m_state.emplace_back(new FMMGraphLayout(m_graphLayoutQuality,
+                                                        m_useLinearLayout,
+                                                        m_graphLayoutComponentSeparation,
+                                                        m_aspectRatio,
+                                                        m_layoutSeed));
+            }
+            m_state.back()->init();
+        }
+        if (m_cancelled.load(std::memory_order_relaxed)) {
+            for (auto &layouter : m_state)
+                layouter->cancel();
+        }
     }
 
     // Pre-allocate once; components have disjoint node sets, so concurrent
     // writes to distinct entries are race-free without touching G's registry.
     ogdf::NodeArray<ogdf::node> origToCopy(G, nullptr);
 
+    // Progress is (value, max): layout work is weighted by OGDF node count,
+    // followed by one step each for packing and finalizing.
+    ProgressTracker tracker(static_cast<uint64_t>(G.numberOfNodes()),
+                            [this](int value, int max, const QString &message) {
+                                emit progress(value, max, message);
+                            });
+    tracker.stage(QStringLiteral("Laying out graph..."), 0);
+
     auto layOutComponent = [&](size_t componentIdx) {
+        if (m_cancelled.load(std::memory_order_relaxed))
+            return;
+
         const auto &componentNodes = nodesInCC[componentIdx];
         const auto &componentEdges = edgesInCC[componentIdx];
+        ComponentProgress componentProgress(&tracker, componentNodes.size());
 
         ogdf::Graph cG;
         ogdf::GraphAttributes cGA(cG, GA.attributes());
@@ -717,7 +1423,8 @@ GraphLayout GraphLayoutWorker::layoutGraph(const AssemblyGraph &graph) {
             cedgeLengths[ce] = edgeLengths[e];
         }
 
-        m_state[componentIdx]->run(cGA, cedgeLengths);
+        m_state[componentIdx]->run(cGA, cedgeLengths, &componentProgress);
+        componentProgress.finish();
 
         for (ogdf::node v : componentNodes) {
             ogdf::node cv = origToCopy[v];
@@ -727,24 +1434,48 @@ GraphLayout GraphLayoutWorker::layoutGraph(const AssemblyGraph &graph) {
     };
 
     // OGDF's RNG is thread_local (see thirdparty/ogdf/src/ogdf/basic/basic.cpp),
-    // and FMMMLayout reseeds at the start of each component, so a fixed seed gives
-    // the same layout per component regardless of thread or scheduling order.
-    // Largest components are dispatched first to keep all cores busy.
+    // and each component layouter reseeds at the start of run(), so a fixed seed
+    // gives the same layout per component regardless of thread or scheduling order.
+    // Largest components are processed first. Large FMME components parallelize
+    // internally across cores, so we run them sequentially to avoid oversubscription,
+    // and then run remaining FMMM components in parallel via QtConcurrent.
     std::vector<size_t> componentOrder(numberOfComponents);
     std::iota(componentOrder.begin(), componentOrder.end(), size_t{0});
     std::sort(componentOrder.begin(), componentOrder.end(),
               [&](size_t a, size_t b) {
                   return nodesInCC[a].size() > nodesInCC[b].size();
               });
+
+    std::vector<size_t> largeComponents;
+    std::vector<size_t> smallComponents;
     for (size_t idx : componentOrder) {
-        m_taskSynchronizer.addFuture(
-                QtConcurrent::run(layOutComponent, idx));
+        if (canUseFMME && graphNodeCounts[idx] >= fmmeThreshold)
+            largeComponents.push_back(idx);
+        else
+            smallComponents.push_back(idx);
+    }
+
+    for (size_t idx : largeComponents) {
+        if (m_cancelled.load(std::memory_order_relaxed))
+            break;
+        layOutComponent(idx);
+    }
+
+    for (size_t idx : smallComponents) {
+        if (m_cancelled.load(std::memory_order_relaxed))
+            break;
+        auto future = QtConcurrent::run(layOutComponent, idx);
+        std::lock_guard<std::mutex> lock(m_stateMutex);
+        m_taskSynchronizer.addFuture(future);
     }
     m_taskSynchronizer.waitForFinished();
 
+    tracker.stage(QStringLiteral("Packing components..."), tracker.total());
     reassembleDrawings(GA,
                        m_graphLayoutComponentSeparation, m_aspectRatio,
-                       nodesInCC);
+                       nodesInCC,
+                       m_cancelled.load(std::memory_order_relaxed) ? 0 : 50);
+    tracker.stage(QStringLiteral("Finalizing..."), tracker.total() + 1);
 
     GraphLayout res(graph);
     for (const auto & entry : layout) {
@@ -767,6 +1498,8 @@ GraphLayout GraphLayoutWorker::layoutGraph(const AssemblyGraph &graph) {
 }
 
 [[maybe_unused]] void GraphLayoutWorker::cancelLayout() {
+    m_cancelled.store(true, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(m_stateMutex);
     for (auto &layouter : m_state)
         layouter->cancel();
     for (auto & future : m_taskSynchronizer.futures())

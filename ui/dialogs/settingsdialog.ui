@@ -1012,6 +1012,147 @@ per megabase:</string>
             </property>
            </widget>
           </item>
+          <item row="5" column="3">
+           <widget class="QLabel" name="fastLayoutLabel">
+            <property name="sizePolicy">
+             <sizepolicy hsizetype="Minimum" vsizetype="Preferred">
+              <horstretch>0</horstretch>
+              <verstretch>0</verstretch>
+             </sizepolicy>
+            </property>
+            <property name="text">
+             <string>Fast large-component layout:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="5" column="4">
+           <widget class="QWidget" name="fastLayoutRadioWidget" native="true">
+            <property name="sizePolicy">
+             <sizepolicy hsizetype="Minimum" vsizetype="Preferred">
+              <horstretch>0</horstretch>
+              <verstretch>0</verstretch>
+             </sizepolicy>
+            </property>
+            <layout class="QHBoxLayout" name="horizontalLayout_fastLayout">
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>0</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>0</number>
+             </property>
+             <item>
+              <widget class="QRadioButton" name="fastLayoutOnRadioButton">
+               <property name="focusPolicy">
+                <enum>Qt::StrongFocus</enum>
+               </property>
+               <property name="text">
+                <string>On</string>
+               </property>
+               <property name="checked">
+                <bool>true</bool>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QRadioButton" name="fastLayoutOffRadioButton">
+               <property name="focusPolicy">
+                <enum>Qt::StrongFocus</enum>
+               </property>
+               <property name="text">
+                <string>Off</string>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </widget>
+          </item>
+          <item row="5" column="2">
+           <widget class="InfoTextWidget" name="fastLayoutInfoText" native="true">
+            <property name="sizePolicy">
+             <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
+              <horstretch>0</horstretch>
+              <verstretch>0</verstretch>
+             </sizepolicy>
+            </property>
+            <property name="minimumSize">
+             <size>
+              <width>16</width>
+              <height>16</height>
+             </size>
+            </property>
+            <property name="toolTip">
+             <string>When on, connected components at or above the graph-node threshold below are laid out using a multi-threaded Fast Multipole Multilevel Embedder (FMME), while smaller components and linear layouts continue to use FMMM.&lt;br&gt;&lt;br&gt;
+                                                Turn off to always use FMMM for all components. The graph must be redrawn to see the effect of changing this setting.</string>
+            </property>
+           </widget>
+          </item>
+          <item row="6" column="3">
+           <widget class="QLabel" name="fastLayoutThresholdLabel">
+            <property name="sizePolicy">
+             <sizepolicy hsizetype="Minimum" vsizetype="Preferred">
+              <horstretch>0</horstretch>
+              <verstretch>0</verstretch>
+             </sizepolicy>
+            </property>
+            <property name="text">
+             <string>Fast layout node threshold:</string>
+            </property>
+           </widget>
+          </item>
+          <item row="6" column="4">
+           <widget class="QSpinBox" name="fastLayoutThresholdSpinBox">
+            <property name="sizePolicy">
+             <sizepolicy hsizetype="Minimum" vsizetype="Fixed">
+              <horstretch>0</horstretch>
+              <verstretch>0</verstretch>
+             </sizepolicy>
+            </property>
+            <property name="focusPolicy">
+             <enum>Qt::StrongFocus</enum>
+            </property>
+            <property name="alignment">
+             <set>Qt::AlignCenter</set>
+            </property>
+            <property name="minimum">
+             <number>100</number>
+            </property>
+            <property name="maximum">
+             <number>1000000</number>
+            </property>
+            <property name="singleStep">
+             <number>100</number>
+            </property>
+            <property name="value">
+             <number>1000</number>
+            </property>
+           </widget>
+          </item>
+          <item row="6" column="2">
+           <widget class="InfoTextWidget" name="fastLayoutThresholdInfoText" native="true">
+            <property name="sizePolicy">
+             <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
+              <horstretch>0</horstretch>
+              <verstretch>0</verstretch>
+             </sizepolicy>
+            </property>
+            <property name="minimumSize">
+             <size>
+              <width>16</width>
+              <height>16</height>
+             </size>
+            </property>
+            <property name="toolTip">
+             <string>Connected components with at least this many graph nodes (segments, as in Node count) use the multi-threaded FMME layouter when fast large-component layout is enabled. This is not the internal polyline point count used by the layout engine.&lt;br&gt;&lt;br&gt;
+                                                The graph must be redrawn to see the effect of changing this setting.</string>
+            </property>
+           </widget>
+          </item>
          </layout>
         </widget>
        </item>
@@ -4650,6 +4791,9 @@ discrepancy (bases):</string>
   <tabstop>linearLayoutOnRadioButton</tabstop>
   <tabstop>linearLayoutOffRadioButton</tabstop>
   <tabstop>graphLayoutSeedSpinBox</tabstop>
+  <tabstop>fastLayoutOnRadioButton</tabstop>
+  <tabstop>fastLayoutOffRadioButton</tabstop>
+  <tabstop>fastLayoutThresholdSpinBox</tabstop>
   <tabstop>componentSeparationSpinBox</tabstop>
   <tabstop>edgeColourButton</tabstop>
   <tabstop>outlineColourButton</tabstop>

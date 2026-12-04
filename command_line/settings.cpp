@@ -309,6 +309,11 @@ static CLI::App *addGraphLayoutSettings(CLI::App &app) {
             ->check(CLI::NonNegativeNumber);
     layout->add_flag("--linear", g_settings->linearLayout, "Linear graph layout")
             ->capture_default_str();
+    layout->add_flag("--fastlayout,!--nofastlayout", g_settings->useFastLargeComponentLayout,
+                     "Use fast multi-threaded layout (FMME) for large connected components")
+            ->capture_default_str();
+    add_setting(*layout, "--fastlayoutnodes", g_settings->fastLayoutComponentThreshold,
+                "Minimum graph node count (segments) to use fast large-component layout");
 
     return layout;
 }

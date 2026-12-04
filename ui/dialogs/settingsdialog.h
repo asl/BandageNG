@@ -47,6 +47,7 @@ private:
 private slots:
     void restoreDefaults();
     void enableDisableDepthWidgets();
+    void enableDisableFastLayoutWidgets();
     void nodeLengthPerMegabaseManualChanged();
     void updateNodeWidthVisualAid();
     void colourSliderChanged();
