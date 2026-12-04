@@ -4393,7 +4393,8 @@ void BandageTests::progressBarRenders() {
     MyProgressDialog dlg(nullptr, "Laying out graph...", true, "Cancel layout", "Cancelling...", "info");
     dlg.setWindowModality(Qt::WindowModal);
     dlg.show();
-    QTest::qWaitForWindowExposed(&dlg);
+    const bool dialogExposed = QTest::qWaitForWindowExposed(&dlg);
+    Q_UNUSED(dialogExposed);
     auto *bar = dlg.findChild<QProgressBar *>();
     QVERIFY(bar != nullptr);
 
