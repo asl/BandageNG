@@ -474,7 +474,14 @@ void FMEMultipoleKernel::operator()(FMEGlobalContext* globalContext) {
 	}
 
 	uint32_t maxNumIt = options->preProcMaxNumIterations;
-	for (uint32_t currNumIteration = 0; currNumIteration < maxNumIt; currNumIteration++) {
+	// BANDAGE_LOCAL begin
+	if (isMainThread() && options->cancelFlag
+			&& options->cancelFlag->load(std::memory_order_relaxed)) {
+		globalContext->earlyExit = true;
+	}
+	sync();
+	for (uint32_t currNumIteration = 0;
+			currNumIteration < maxNumIt && !globalContext->earlyExit; currNumIteration++) {
 		// iterate over all edges and store the resulting forces in the threads array
 		// divide the forces by degree of the node to avoid oscilation
 		for_loop(edgePartition,
@@ -486,7 +493,13 @@ void FMEMultipoleKernel::operator()(FMEGlobalContext* globalContext) {
 				func_comp(collect_force_function<FMECollect::EdgeFactorRep | FMECollect::ZeroThreadArray>(
 								  localContext),
 						node_move_function<TIME_STEP_PREP | ZERO_GLOBAL_ARRAY>(localContext)));
+		if (isMainThread() && options->cancelFlag
+				&& options->cancelFlag->load(std::memory_order_relaxed)) {
+			globalContext->earlyExit = true;
+		}
+		sync();
 	}
+	// BANDAGE_LOCAL end
 	if (isMainThread()) {
 		globalContext->coolDown = 1.0f;
 	}
@@ -538,10 +551,14 @@ void FMEMultipoleKernel::operator()(FMEGlobalContext* globalContext) {
 			}
 
 			// if we are allowed to quit and the max force sq falls under the threshold tell all threads we are done
-			if ((currNumIteration >= minNumIterations)
-					&& (maxForceSq < globalContext->pOptions->stopCritForce)) {
+			// BANDAGE_LOCAL begin
+			if (((currNumIteration >= minNumIterations)
+						&& (maxForceSq < globalContext->pOptions->stopCritForce))
+					|| (options->cancelFlag
+							&& options->cancelFlag->load(std::memory_order_relaxed))) {
 				globalContext->earlyExit = true;
 			}
+			// BANDAGE_LOCAL end
 		}
 		// this is required to wait for the earlyExit result
 		sync();

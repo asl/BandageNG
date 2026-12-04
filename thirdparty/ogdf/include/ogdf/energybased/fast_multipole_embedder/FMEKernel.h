@@ -39,6 +39,9 @@
 #include <ogdf/energybased/fast_multipole_embedder/FastUtils.h> // IWYU pragma: keep
 
 #include <algorithm>
+// BANDAGE_LOCAL begin
+#include <atomic>
+// BANDAGE_LOCAL end
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -213,12 +216,22 @@ public:
 	}
 
 	inline void simpleForceDirected(ArrayGraph& graph, float timeStep, uint32_t minIt,
-			uint32_t maxIt, uint32_t preProcIt, double threshold) {
+			uint32_t maxIt, uint32_t preProcIt, double threshold,
+			// BANDAGE_LOCAL begin
+			const std::atomic<bool>* cancelFlag = nullptr
+			// BANDAGE_LOCAL end
+	) {
 		bool earlyExit = false;
 		float* fx = (float*)OGDF_MALLOC_16(sizeof(float) * graph.numNodes());
 		float* fy = (float*)OGDF_MALLOC_16(sizeof(float) * graph.numNodes());
 
 		for (uint32_t i = 0; i < preProcIt; i++) {
+			// BANDAGE_LOCAL begin
+			if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) {
+				earlyExit = true;
+				break;
+			}
+			// BANDAGE_LOCAL end
 			for (uint32_t j = 0; j < graph.numNodes(); j++) {
 				fx[j] = 0.0f;
 				fy[j] = 0.0f;
@@ -226,6 +239,12 @@ public:
 			simpleEdgeIteration(graph, fx, fy, timeStep);
 		}
 		for (uint32_t i = 0; i < maxIt && !earlyExit; i++) {
+			// BANDAGE_LOCAL begin
+			if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) {
+				earlyExit = true;
+				break;
+			}
+			// BANDAGE_LOCAL end
 			for (uint32_t j = 0; j < graph.numNodes(); j++) {
 				fx[j] = 0.0f;
 				fy[j] = 0.0f;
@@ -250,8 +269,12 @@ public:
 #endif
 
 	void operator()(ArrayGraph& graph, float timeStep, uint32_t minIt, uint32_t maxIt,
-			double threshold) {
-		simpleForceDirected(graph, timeStep, minIt, maxIt, 20, threshold);
+			double threshold,
+			// BANDAGE_LOCAL begin
+			const std::atomic<bool>* cancelFlag = nullptr
+			// BANDAGE_LOCAL end
+	) {
+		simpleForceDirected(graph, timeStep, minIt, maxIt, 20, threshold, cancelFlag);
 	}
 };
 

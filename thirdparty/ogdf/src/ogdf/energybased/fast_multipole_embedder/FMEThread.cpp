@@ -46,6 +46,12 @@ namespace ogdf {
 namespace fast_multipole_embedder {
 
 #ifdef OGDF_HAS_LINUX_CPU_MACROS
+// BANDAGE_LOCAL begin
+// Disabled: stock OGDF pins threads using a hardcoded 8-core table that
+// permanently pins the calling thread (e.g., QtConcurrent worker) to CPU 0
+// and maps threads >= 8 onto CPU 0.
+void FMEThread::unixSetAffinity() { }
+#	if 0
 //! helper function for setting the affinity on the test machine.
 void CPU_SET_ordered_dual_quad(int cpu, cpu_set_t* set) {
 	int cpuOrdered = cpu;
@@ -88,6 +94,8 @@ void FMEThread::unixSetAffinity() {
 	CPU_SET_ordered_dual_quad(m_threadNr * (System::numberOfProcessors() / m_numThreads), &mask);
 	sched_setaffinity(0, sizeof(mask), &mask);
 }
+#	endif
+// BANDAGE_LOCAL end
 #endif
 
 

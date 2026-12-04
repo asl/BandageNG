@@ -62,6 +62,10 @@ FastMultipoleEmbedder::FastMultipoleEmbedder() {
 	m_pGraph = nullptr;
 	m_threadPool = nullptr;
 	m_pOptions = nullptr;
+	// BANDAGE_LOCAL begin
+	m_cancelFlag = nullptr;
+	m_customStopCritForce = -1.0;
+	// BANDAGE_LOCAL end
 }
 
 FastMultipoleEmbedder::~FastMultipoleEmbedder(void) {
@@ -79,6 +83,9 @@ void FastMultipoleEmbedder::initOptions() {
 	m_pOptions->stopCritAvgForce = 0.1f;
 	m_pOptions->minNumIterations = 4;
 	m_pOptions->multipolePrecision = m_precisionParameter;
+	// BANDAGE_LOCAL begin
+	m_pOptions->cancelFlag = m_cancelFlag;
+	// BANDAGE_LOCAL end
 }
 
 #if 0
@@ -154,9 +161,15 @@ void FastMultipoleEmbedder::run(uint32_t numIterations) {
 	}
 
 	m_pOptions->maxNumIterations = numIterations;
-	m_pOptions->stopCritForce =
-			(((float)m_pGraph->numNodes()) * ((float)m_pGraph->numNodes()) * m_pGraph->avgNodeSize())
-			/ m_pOptions->stopCritConstSq;
+	// BANDAGE_LOCAL begin
+	if (m_customStopCritForce >= 0.0) {
+		m_pOptions->stopCritForce = m_customStopCritForce;
+	} else {
+		m_pOptions->stopCritForce =
+				(((float)m_pGraph->numNodes()) * ((float)m_pGraph->numNodes()) * m_pGraph->avgNodeSize())
+				/ m_pOptions->stopCritConstSq;
+	}
+	// BANDAGE_LOCAL end
 	if (m_pGraph->numNodes() < 100) {
 		runSingle();
 	} else {
@@ -173,8 +186,10 @@ void FastMultipoleEmbedder::runMultipole() {
 
 void FastMultipoleEmbedder::runSingle() {
 	FMESingleKernel kernel;
+	// BANDAGE_LOCAL begin
 	kernel(*m_pGraph, m_pOptions->timeStep, m_pOptions->minNumIterations,
-			m_pOptions->maxNumIterations, m_pOptions->stopCritForce);
+			m_pOptions->maxNumIterations, m_pOptions->stopCritForce, m_pOptions->cancelFlag);
+	// BANDAGE_LOCAL end
 }
 
 void FastMultipoleEmbedder::allocate(uint32_t numNodes, uint32_t numEdges) {
