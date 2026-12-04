@@ -42,6 +42,9 @@
 #include <ogdf/energybased/fast_multipole_embedder/WSPD.h>
 
 #include <algorithm>
+// BANDAGE_LOCAL begin
+#include <atomic>
+// BANDAGE_LOCAL end
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
@@ -91,6 +94,9 @@ struct FMEGlobalOptions {
 	double stopCritConstSq; //!< stopping criteria
 
 	uint32_t multipolePrecision;
+	// BANDAGE_LOCAL begin
+	const std::atomic<bool>* cancelFlag = nullptr;
+	// BANDAGE_LOCAL end
 };
 
 
@@ -648,6 +654,11 @@ public:
 		float d_x = x[e_info.a] - x[e_info.b];
 		float d_y = y[e_info.a] - y[e_info.b];
 		float d_sq = d_x * d_x + d_y * d_y;
+		// BANDAGE_LOCAL begin
+		if (d_sq <= 0.0f) {
+			return;
+		}
+		// BANDAGE_LOCAL end
 
 		float f = (float)(logf(d_sq) * 0.5f - logf(desiredEdgeLength[i]));
 

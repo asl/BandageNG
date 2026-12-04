@@ -40,6 +40,9 @@
 #include <ogdf/energybased/fast_multipole_embedder/FMEThread.h>
 #include <ogdf/energybased/fast_multipole_embedder/GalaxyMultilevel.h>
 
+// BANDAGE_LOCAL begin
+#include <atomic>
+// BANDAGE_LOCAL end
 #include <cstdint>
 
 namespace ogdf {
@@ -96,6 +99,14 @@ public:
 #endif
 	}
 
+	// BANDAGE_LOCAL begin
+	//! Sets an optional atomic cancellation flag checked during iterations.
+	void setCancelFlag(const std::atomic<bool>* cancelFlag) { m_cancelFlag = cancelFlag; }
+
+	//! Overrides the N^2-scaled stopping threshold when >= 0.0.
+	void setStopCritForce(double stopCritForce) { m_customStopCritForce = stopCritForce; }
+	// BANDAGE_LOCAL end
+
 #if 0
 	void setEnablePostProcessing(bool b) { m_doPostProcessing = b; }
 #endif
@@ -135,6 +146,11 @@ private:
 	uint32_t m_numberOfThreads;
 
 	uint32_t m_maxNumberOfThreads;
+
+	// BANDAGE_LOCAL begin
+	const std::atomic<bool>* m_cancelFlag;
+	double m_customStopCritForce;
+	// BANDAGE_LOCAL end
 };
 
 //! The fast multipole multilevel embedder approach for force-directed multilevel layout.
