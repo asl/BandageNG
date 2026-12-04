@@ -1194,14 +1194,24 @@ void MainWindow::layoutGraph()
     auto *graphLayoutWorker = new GraphLayoutWorker(g_settings->graphLayoutQuality,
                                                     g_settings->linearLayout,
                                                     g_settings->componentSeparation, aspectRatio,
-                                                    g_settings->graphLayoutSeed);
+                                                    g_settings->graphLayoutSeed,
+                                                    g_settings->useFastLargeComponentLayout,
+                                                    g_settings->fastLayoutComponentThreshold);
 
     connect(progress, SIGNAL(halt()), graphLayoutWorker, SLOT(cancelLayout()));
+    // Emitted from worker threads, so this is delivered as a queued call in the GUI thread.
+    connect(graphLayoutWorker, &GraphLayoutWorker::progress,
+            progress, &MyProgressDialog::setProgress);
 
     auto *watcher = new QFutureWatcher<GraphLayout>;
 
     connect(watcher, &QFutureWatcher<GraphLayout>::finished,
-            this, [=]() { this->graphLayoutFinished(watcher->future().result()); });
+            this, [=]() {
+                // Creating the graphics items blocks the GUI thread, so make sure
+                // the "Finalizing..." state is actually painted first.
+                progress->repaint();
+                this->graphLayoutFinished(watcher->future().result());
+            });
     connect(watcher, SIGNAL(finished()), graphLayoutWorker, SLOT(deleteLater()));
     connect(watcher, SIGNAL(finished()), progress, SLOT(deleteLater()));
     connect(watcher, SIGNAL(finished()), watcher, SLOT(deleteLater()));

@@ -40,6 +40,7 @@ CLI::App *addLayoutSubcommand(CLI::App &app, LayoutCmd &cmd) {
             ->required()->check(CLI::ExistingFile);
     layout->add_option("<layout>", cmd.m_layout, "The layout file to be created (must end with .tsv or .layout)")
             ->required();
+    layout->add_flag("--progress", cmd.m_progress, "Report layout progress on stderr");
 
     return layout;
 }
@@ -94,12 +95,16 @@ int handleLayoutCmd(QApplication *app,
 
     g_assemblyGraph->markNodesToDraw(scope, *startingNodes);
 
-    GraphLayoutStorage layout =
-            GraphLayoutWorker(g_settings->graphLayoutQuality,
-                              g_settings->linearLayout,
-                              g_settings->componentSeparation,
-                              1.333333,
-                              g_settings->graphLayoutSeed).layoutGraph(*g_assemblyGraph);
+    GraphLayoutWorker worker(g_settings->graphLayoutQuality,
+                             g_settings->linearLayout,
+                             g_settings->componentSeparation,
+                             1.333333,
+                             g_settings->graphLayoutSeed,
+                             g_settings->useFastLargeComponentLayout,
+                             g_settings->fastLayoutComponentThreshold);
+    if (cmd.m_progress)
+        attachLayoutProgress(worker, err);
+    GraphLayoutStorage layout = worker.layoutGraph(*g_assemblyGraph);
 
     auto outputFile = QString::fromStdString(cmd.m_layout.generic_string());
     bool success = (isTSV ?

@@ -47,6 +47,10 @@ bool isError(const QString& text);
 void outputText(const QString& text, QTextStream *out);
 void outputText(const QStringList& text, QTextStream *out);
 bool loadAssemblyGraph(const QString &filename, QTextStream &err);
+class GraphLayoutWorker;
+// Prints layout progress lines (e.g. "Laying out graph... 35%") to the given stream: one line
+// per stage change and one every 5% of the total. The stream must outlive the worker's layout.
+void attachLayoutProgress(GraphLayoutWorker &worker, QTextStream &out);
 void writeTextError(QTextStream &out, bandage::Error err);
 void getOnlineHelpMessage(QStringList *text);
 

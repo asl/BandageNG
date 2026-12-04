@@ -59,6 +59,7 @@ SettingsDialog::SettingsDialog(QWidget *parent) :
 
     connect(ui->restoreDefaultsButton, SIGNAL(clicked()), this, SLOT(restoreDefaults()));
     connect(ui->depthValueManualRadioButton, SIGNAL(toggled(bool)), this, SLOT(enableDisableDepthWidgets()));
+    connect(ui->fastLayoutOnRadioButton, SIGNAL(toggled(bool)), this, SLOT(enableDisableFastLayoutWidgets()));
     connect(ui->nodeLengthPerMegabaseManualRadioButton, SIGNAL(toggled(bool)), this, SLOT(nodeLengthPerMegabaseManualChanged()));
     connect(ui->depthPowerSpinBox, SIGNAL(valueChanged(double)), this, SLOT(updateNodeWidthVisualAid()));
     connect(ui->depthEffectOnWidthSpinBox, SIGNAL(valueChanged(double)), this, SLOT(updateNodeWidthVisualAid()));
@@ -129,6 +130,7 @@ void SettingsDialog::setWidgetsFromSettings()
     loadOrSaveSettingsToOrFromWidgets(true, g_settings.data());
 
     enableDisableDepthWidgets();
+    enableDisableFastLayoutWidgets();
     checkBoxesChanged();
     lengthDiscrepancySpinBoxChanged();
 }
@@ -231,6 +233,9 @@ void SettingsDialog::loadOrSaveSettingsToOrFromWidgets(bool setWidgets, Settings
         ui->graphLayoutSeedSpinBox->setValue(settings->graphLayoutSeed);
         ui->linearLayoutOffRadioButton->setChecked(!settings->linearLayout);
         ui->linearLayoutOnRadioButton->setChecked(settings->linearLayout);
+        ui->fastLayoutOffRadioButton->setChecked(!settings->useFastLargeComponentLayout);
+        ui->fastLayoutOnRadioButton->setChecked(settings->useFastLargeComponentLayout);
+        intFunctionPointer(&settings->fastLayoutComponentThreshold, ui->fastLayoutThresholdSpinBox);
         ui->antialiasingOffRadioButton->setChecked(!settings->antialiasing);
         ui->antialiasingOnRadioButton->setChecked(settings->antialiasing);
         ui->antialiasingOffRadioButton->setChecked(!settings->antialiasing);
@@ -253,6 +258,8 @@ void SettingsDialog::loadOrSaveSettingsToOrFromWidgets(bool setWidgets, Settings
         settings->graphLayoutQuality = ui->graphLayoutQualitySlider->value();
         settings->graphLayoutSeed = ui->graphLayoutSeedSpinBox->value();
         settings->linearLayout = ui->linearLayoutOnRadioButton->isChecked();
+        settings->useFastLargeComponentLayout = ui->fastLayoutOnRadioButton->isChecked();
+        intFunctionPointer(&settings->fastLayoutComponentThreshold, ui->fastLayoutThresholdSpinBox);
         settings->antialiasing = ui->antialiasingOnRadioButton->isChecked();
         settings->arrowheadsInSingleMode = ui->singleNodeArrowHeadsOnRadioButton->isChecked();
         settings->autoDepthValue = ui->depthValueAutoRadioButton->isChecked();
@@ -285,6 +292,13 @@ void SettingsDialog::enableDisableDepthWidgets()
 
     ui->depthManualWidget->setEnabled(manual);
     ui->depthAutoWidget->setEnabled(!manual);
+}
+
+void SettingsDialog::enableDisableFastLayoutWidgets()
+{
+    const bool enabled = ui->fastLayoutOnRadioButton->isChecked();
+    ui->fastLayoutThresholdLabel->setEnabled(enabled);
+    ui->fastLayoutThresholdSpinBox->setEnabled(enabled);
 }
 
 

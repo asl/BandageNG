@@ -25,7 +25,11 @@
 #include "program/llvm.h"
 #include "program/memory.h"
 
+#include "layout/graphlayoutworker.h"
+
 #include <QDir>
+#include <memory>
+#include <mutex>
 #include <utility>
 #include <QApplication>
 #include <QRegularExpression>
@@ -51,6 +55,31 @@ bool loadAssemblyGraph(const QString &filename, QTextStream &err) {
     if (loaded->complexOverlaps)
         err << "Bandage-NG warning: " << io::complexOverlapWarning() << Qt::endl;
     return true;
+}
+
+void attachLayoutProgress(GraphLayoutWorker &worker, QTextStream &out) {
+    struct State {
+        std::mutex mutex;
+        QString message;
+        int lastPercent = -1;
+    };
+    auto state = std::make_shared<State>();
+    QTextStream *stream = &out;
+    // Direct connection: the signal comes from layout worker threads, and the main
+    // thread is blocked in layoutGraph(), so a queued connection would only be
+    // delivered after the layout is finished. The mutex serializes the output.
+    QObject::connect(&worker, &GraphLayoutWorker::progress, &worker,
+                     [state, stream](int value, int max, const QString &message) {
+                         const int percent = max > 0
+                                 ? static_cast<int>(static_cast<long long>(value) * 100 / max) : 0;
+                         std::lock_guard<std::mutex> lock(state->mutex);
+                         const bool stageChanged = message != state->message;
+                         if (!stageChanged && percent < state->lastPercent + 5)
+                             return;
+                         state->message = message;
+                         state->lastPercent = percent;
+                         *stream << message << " " << percent << "%" << Qt::endl;
+                     }, Qt::DirectConnection);
 }
 
 void outputText(const QString& text, QTextStream *out) {

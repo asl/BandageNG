@@ -19,6 +19,8 @@
 #include "myprogressdialog.h"
 
 #include <utility>
+#include <QStyle>
+#include <QStyleFactory>
 #include "ui_myprogressdialog.h"
 #include "program/globals.h"
 
@@ -32,6 +34,12 @@ MyProgressDialog::MyProgressDialog(QWidget *parent, const QString& message, bool
     setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
 
     ui->setupUi(this);
+
+    // The native macOS style draws the progress bar outside Qt's normal paint path,
+    // and in practice the layout progress bar did not appear. Use Qt's own drawing.
+    if (QStyle *barStyle = QStyleFactory::create("Fusion"))
+        ui->progressBar->setStyle(barStyle);
+
     QFont font;
     QFont largeFont;
     largeFont.setPointSize(font.pointSize() * 2);
@@ -72,4 +80,21 @@ void MyProgressDialog::setMaxValue(int max)
 void MyProgressDialog::setValue(int value)
 {
     ui->progressBar->setValue(value);
+}
+
+void MyProgressDialog::setMessage(const QString &message)
+{
+    // Once cancelled, keep showing the cancellation message.
+    if (!m_cancelled)
+        ui->messageLabel->setText(message);
+}
+
+void MyProgressDialog::setProgress(int value, int max, const QString &message)
+{
+    // The first call switches the bar from busy mode (maximum 0) to a real range.
+    if (ui->progressBar->maximum() != max)
+        ui->progressBar->setMaximum(max);
+    ui->progressBar->setTextVisible(true);
+    ui->progressBar->setValue(value);
+    setMessage(message);
 }

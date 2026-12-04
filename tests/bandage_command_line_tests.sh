@@ -426,6 +426,48 @@ check_querypaths_tsv minimap2 "$bandagepath" querypaths inputs/test_search.gfa i
 check_querypaths_tsv hmmer "$bandagepath" querypaths inputs/test_search.gfa tmp/nucl.hmm tmp/qp --searcher hmmer --maxevprod off
 rm -f tmp/nucl.hmm tmp/nucl.sto
 
+# Fast large-component layout CLI flags and determinism
+test_all "$bandagepath --fastlayoutnodes" 114 "" "--fastlayoutnodes: 1 required INT:INT in [100 - 1000000] missing Run with --help or --helpall for more information."
+test_all "$bandagepath --fastlayoutnodes 10" 105 "" "--fastlayoutnodes: Value 10 not in range [100 - 1000000] Run with --help or --helpall for more information."
+test_all "$bandagepath layout inputs/test.gfa tmp/layout_fmmm.layout --layoutseed 42 --nofastlayout" 0 "" ""
+test_all "$bandagepath layout inputs/test.gfa tmp/layout_fmme1.layout --layoutseed 42 --fastlayout --fastlayoutnodes 100" 0 "" ""
+test_all "$bandagepath layout inputs/test.gfa tmp/layout_fmme2.layout --layoutseed 42 --fastlayout --fastlayoutnodes 100" 0 "" ""
+if cmp -s tmp/layout_fmme1.layout tmp/layout_fmme2.layout; then
+    passes=$((passes + 1))
+    echo "PASS: seeded fastlayout determinism"
+else
+    fails=$((fails + 1))
+    echo "FAIL: seeded fastlayout determinism"
+fi
+rm -f tmp/layout_fmmm.layout tmp/layout_fmme1.layout tmp/layout_fmme2.layout
+
+# --progress reports layout stages on stderr; without it stderr stays empty
+check_progress_output() {
+    label=$1
+    shift
+    "$@" 1> tmp/std_out 2> tmp/std_err
+    exit_code=$?
+    if [ $exit_code == 0 ] && [ ! -s tmp/std_out ] &&
+       grep -q "^Laying out graph\.\.\. 0%$" tmp/std_err &&
+       grep -q "^Packing components\.\.\. [0-9]*%$" tmp/std_err &&
+       grep -q "^Finalizing\.\.\. [0-9]*%$" tmp/std_err &&
+       ! grep -qv "\.\.\. [0-9]*%$" tmp/std_err; then
+        passes=$((passes + 1))
+        echo "PASS: $label"
+    else
+        fails=$((fails + 1))
+        echo "FAIL: $label (exit code $exit_code)"
+        cat tmp/std_err
+    fi
+    rm -f tmp/std_out tmp/std_err
+}
+check_progress_output "layout --progress" "$bandagepath" layout inputs/test.gfa tmp/progress.layout --progress
+check_progress_output "layout --progress --nofastlayout" "$bandagepath" layout inputs/test.gfa tmp/progress.layout --progress --nofastlayout
+check_progress_output "image --progress" "$bandagepath" image inputs/test.gfa tmp/progress.png --progress
+test_all "$bandagepath layout inputs/test.gfa tmp/progress.layout" 0 "" ""
+test_all "$bandagepath image inputs/test.gfa tmp/progress.png" 0 "" ""
+rm -f tmp/progress.layout tmp/progress.png
+
 rmdir tmp
 
 echo ""

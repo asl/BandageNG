@@ -103,6 +103,9 @@ public:
     bool linearLayout;
     // -1 uses a time-based seed for each layout call. Zero and above are fixed.
     int graphLayoutSeed;
+    bool useFastLargeComponentLayout;
+    // Graph nodes (segments) per connected component, not OGDF polyline points.
+    IntSetting fastLayoutComponentThreshold;
     FloatSetting minimumNodeLength;
     FloatSetting edgeLength;
     FloatSetting doubleModeNodeSeparation;

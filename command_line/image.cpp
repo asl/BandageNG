@@ -50,6 +50,7 @@ CLI::App *addImageSubcommand(CLI::App &app, ImageCmd &cmd) {
             ->check(CLI::Range(1, 32767));
     image->add_option("--color", cmd.m_color, "csv file with 2 columns: first the node name second the node color")
             ->check(CLI::ExistingFile);
+    image->add_flag("--progress", cmd.m_progress, "Report layout progress on stderr");
 
     image->footer("If only height or width is set, the other will be determined automatically. If both are set, the image will be exactly that size");
 
@@ -139,12 +140,16 @@ int handleImageCmd(QApplication *app,
     g_assemblyGraph->markNodesToDraw(scope, *startingNodes);
     BandageGraphicsScene scene;
     {
-        GraphLayoutStorage layout =
-                GraphLayoutWorker(g_settings->graphLayoutQuality,
-                                  g_settings->linearLayout,
-                                  g_settings->componentSeparation,
-                                  1.333333,
-                                  g_settings->graphLayoutSeed).layoutGraph(*g_assemblyGraph);
+        GraphLayoutWorker worker(g_settings->graphLayoutQuality,
+                                 g_settings->linearLayout,
+                                 g_settings->componentSeparation,
+                                 1.333333,
+                                 g_settings->graphLayoutSeed,
+                                 g_settings->useFastLargeComponentLayout,
+                                 g_settings->fastLayoutComponentThreshold);
+        if (cmd.m_progress)
+            attachLayoutProgress(worker, err);
+        GraphLayoutStorage layout = worker.layoutGraph(*g_assemblyGraph);
 
         scene.addGraphicsItemsToScene(*g_assemblyGraph, layout);
         scene.setSceneRectangle();

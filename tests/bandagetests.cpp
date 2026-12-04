@@ -54,10 +54,15 @@
 #include <QProcess>
 #include <QTextStream>
 #include <QTemporaryDir>
+#include <QProgressBar>
+#include "ui/dialogs/myprogressdialog.h"
 
 #include <algorithm>
+#include <chrono>
 #include <iostream>
 #include <memory>
+#include <mutex>
+#include <thread>
 
 #define REQUIRE_OK(var, expr) \
     auto var##Result = (expr); \
@@ -226,6 +231,10 @@ private slots:
     void lengthMinusLongOverlap();
     void redrawReplacesNodeGraphics();
     void edgeCompareAndSortedEdgesOrder();
+    void fmmeLayoutHybridDeterminismAndScale();
+    void fmmeLayoutCancellation();
+    void layoutProgress();
+    void progressBarRenders();
 
 
 private:
@@ -1391,6 +1400,16 @@ void BandageTests::commandLineSettings() {
     commandLineSettings = QString("--layoutseed 42").split(" ");
     parseSettings(commandLineSettings);
     QCOMPARE(g_settings->graphLayoutSeed, 42);
+
+    QCOMPARE(g_settings->useFastLargeComponentLayout, true);
+    QCOMPARE(g_settings->fastLayoutComponentThreshold.val, 1000);
+    commandLineSettings = QString("--nofastlayout").split(" ");
+    parseSettings(commandLineSettings);
+    QCOMPARE(g_settings->useFastLargeComponentLayout, false);
+    commandLineSettings = QString("--fastlayout --fastlayoutnodes 2500").split(" ");
+    parseSettings(commandLineSettings);
+    QCOMPARE(g_settings->useFastLargeComponentLayout, true);
+    QCOMPARE(g_settings->fastLayoutComponentThreshold.val, 2500);
 
     commandLineSettings = QString("--nodewidth 4.2").split(" ");
     parseSettings(commandLineSettings);
@@ -4122,6 +4141,275 @@ void BandageTests::edgeCompareAndSortedEdgesOrder() {
     QCOMPARE(mutableSorted.size(), expected.size());
     for (size_t i = 0; i < expected.size(); ++i)
         QCOMPARE(static_cast<const DeBruijnEdge *>(mutableSorted[i]), expected[i]);
+}
+
+void BandageTests::fmmeLayoutHybridDeterminismAndScale() {
+    // Build a graph with one large grid-like component (144 graph nodes; with
+    // default segmenting that also yields >300 OGDF points so multilevel
+    // coarsening and multi-threaded FMEMultipoleKernel both run) plus two small
+    // components that stay on FMMM under hybrid mode.
+    const Sequence seq(std::string(2000, 'A').c_str());
+    constexpr int rows = 12;
+    constexpr int cols = 12;
+    std::vector<std::vector<OrientedNode>> grid(rows, std::vector<OrientedNode>(cols));
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < cols; ++c) {
+            grid[r][c] = addTestNode("g_" + std::to_string(r) + "_" + std::to_string(c), seq);
+            if (r > 0)
+                g_assemblyGraph->createDeBruijnEdge(grid[r - 1][c].getName(), grid[r][c].getName(), 0, EXACT_OVERLAP);
+            if (c > 0)
+                g_assemblyGraph->createDeBruijnEdge(grid[r][c - 1].getName(), grid[r][c].getName(), 0, EXACT_OVERLAP);
+        }
+    }
+    OrientedNode s0 = addTestNode("small0", seq);
+    OrientedNode s1 = addTestNode("small1", seq);
+    OrientedNode s2 = addTestNode("small2", seq);
+    g_assemblyGraph->createDeBruijnEdge(s0.getName(), s1.getName(), 0, EXACT_OVERLAP);
+    g_assemblyGraph->createDeBruijnEdge(s1.getName(), s2.getName(), 0, EXACT_OVERLAP);
+    addTestNode("iso", seq);
+
+    g_settings->doubleMode = false;
+    auto scope = graph::Scope::wholeGraph();
+    REQUIRE_OK(startingNodes, graph::getStartingNodes(*g_assemblyGraph, scope));
+    g_assemblyGraph->resetNodes();
+    g_assemblyGraph->markNodesToDraw(scope, startingNodes);
+
+    // 12x12 grid = 144 graph nodes; threshold must be at or below that for FMME.
+    constexpr int threshold = 100;
+    auto hybrid1 = GraphLayoutWorker(2, false, g_settings->componentSeparation, 1.333333, 42, true, threshold)
+            .layoutGraph(*g_assemblyGraph);
+    auto hybrid2 = GraphLayoutWorker(2, false, g_settings->componentSeparation, 1.333333, 42, true, threshold)
+            .layoutGraph(*g_assemblyGraph);
+    auto fmmmOnly = GraphLayoutWorker(2, false, g_settings->componentSeparation, 1.333333, 42, false, threshold)
+            .layoutGraph(*g_assemblyGraph);
+
+    QCOMPARE(hybrid1.size(), static_cast<size_t>(rows * cols + 4));
+    expectSameLayout(hybrid1, hybrid2);
+
+    auto meanPolylineLength = [&](const GraphLayout &layout, double &outMean) {
+        double total = 0.0;
+        size_t count = 0;
+        for (int r = 0; r < rows; ++r) {
+            for (int c = 0; c < cols; ++c) {
+                const auto &pts = layout.points(grid[r][c]);
+                QVERIFY(pts.size() >= 2);
+                double poly = 0.0;
+                for (size_t i = 0; i < pts.size(); ++i) {
+                    QVERIFY(std::isfinite(pts[i].x()));
+                    QVERIFY(std::isfinite(pts[i].y()));
+                    if (i > 0)
+                        poly += std::hypot(pts[i].x() - pts[i - 1].x(), pts[i].y() - pts[i - 1].y());
+                }
+                QVERIFY(poly > 0.0);
+                total += poly;
+                ++count;
+            }
+        }
+        outMean = total / static_cast<double>(count);
+    };
+
+    double fmmeMean = 0.0;
+    double fmmmMean = 0.0;
+    meanPolylineLength(hybrid1, fmmeMean);
+    meanPolylineLength(fmmmOnly, fmmmMean);
+    QVERIFY2(fmmeMean > 0.4 * fmmmMean && fmmeMean < 2.5 * fmmmMean,
+             qPrintable(QString("FMME scale mismatch: fmme=%1 fmmm=%2").arg(fmmeMean).arg(fmmmMean)));
+
+    // Linear layout must always fall back to FMMM even when hybrid FMME is enabled.
+    auto linearHybrid = GraphLayoutWorker(1, true, g_settings->componentSeparation, 1.333333, 42, true, threshold)
+            .layoutGraph(*g_assemblyGraph);
+    auto linearFmmm = GraphLayoutWorker(1, true, g_settings->componentSeparation, 1.333333, 42, false, threshold)
+            .layoutGraph(*g_assemblyGraph);
+    expectSameLayout(linearHybrid, linearFmmm);
+}
+
+void BandageTests::fmmeLayoutCancellation() {
+    const Sequence seq(std::string(2000, 'A').c_str());
+    constexpr int rows = 15;
+    constexpr int cols = 15;
+    std::vector<std::vector<OrientedNode>> grid(rows, std::vector<OrientedNode>(cols));
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < cols; ++c) {
+            grid[r][c] = addTestNode("c_" + std::to_string(r) + "_" + std::to_string(c), seq);
+            if (r > 0)
+                g_assemblyGraph->createDeBruijnEdge(grid[r - 1][c].getName(), grid[r][c].getName(), 0, EXACT_OVERLAP);
+            if (c > 0)
+                g_assemblyGraph->createDeBruijnEdge(grid[r][c - 1].getName(), grid[r][c].getName(), 0, EXACT_OVERLAP);
+        }
+    }
+
+    g_settings->doubleMode = false;
+    auto scope = graph::Scope::wholeGraph();
+    REQUIRE_OK(startingNodes, graph::getStartingNodes(*g_assemblyGraph, scope));
+    g_assemblyGraph->resetNodes();
+    g_assemblyGraph->markNodesToDraw(scope, startingNodes);
+
+    auto verifyFiniteLayout = [&](const GraphLayout &layout) {
+        QCOMPARE(layout.size(), static_cast<size_t>(rows * cols));
+        for (const auto &entry : layout) {
+            QVERIFY(entry.second.size() >= 2);
+            for (const QPointF &pt : entry.second) {
+                QVERIFY(std::isfinite(pt.x()));
+                QVERIFY(std::isfinite(pt.y()));
+            }
+        }
+    };
+
+    // Pre-cancelled worker must exit cleanly with finite coordinates.
+    {
+        GraphLayoutWorker worker(4, false, g_settings->componentSeparation, 1.333333, 42, true, 100);
+        worker.cancelLayout();
+        verifyFiniteLayout(worker.layoutGraph(*g_assemblyGraph));
+    }
+
+    // Mid-flight cancellation from another thread must stop cleanly without deadlock.
+    {
+        GraphLayoutWorker worker(4, false, g_settings->componentSeparation, 1.333333, 42, true, 100);
+        std::optional<GraphLayout> result;
+        std::thread layoutThread([&]() {
+            result.emplace(worker.layoutGraph(*g_assemblyGraph));
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        worker.cancelLayout();
+        layoutThread.join();
+        QVERIFY(result.has_value());
+        verifyFiniteLayout(*result);
+    }
+}
+
+void BandageTests::layoutProgress() {
+    // One large component (multilevel FMME when the threshold is low) plus small
+    // components that stay on FMMM.
+    const Sequence seq(std::string(2000, 'A').c_str());
+    constexpr int rows = 12;
+    constexpr int cols = 12;
+    std::vector<std::vector<OrientedNode>> grid(rows, std::vector<OrientedNode>(cols));
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < cols; ++c) {
+            grid[r][c] = addTestNode("p_" + std::to_string(r) + "_" + std::to_string(c), seq);
+            if (r > 0)
+                g_assemblyGraph->createDeBruijnEdge(grid[r - 1][c].getName(), grid[r][c].getName(), 0, EXACT_OVERLAP);
+            if (c > 0)
+                g_assemblyGraph->createDeBruijnEdge(grid[r][c - 1].getName(), grid[r][c].getName(), 0, EXACT_OVERLAP);
+        }
+    }
+    OrientedNode s0 = addTestNode("psmall0", seq);
+    OrientedNode s1 = addTestNode("psmall1", seq);
+    g_assemblyGraph->createDeBruijnEdge(s0.getName(), s1.getName(), 0, EXACT_OVERLAP);
+    addTestNode("piso", seq);
+
+    g_settings->doubleMode = false;
+    auto scope = graph::Scope::wholeGraph();
+    REQUIRE_OK(startingNodes, graph::getStartingNodes(*g_assemblyGraph, scope));
+    g_assemblyGraph->resetNodes();
+    g_assemblyGraph->markNodesToDraw(scope, startingNodes);
+
+    struct Update {
+        int value;
+        int max;
+        QString message;
+    };
+
+    auto makeWorker = [&](bool useFast, int threshold) {
+        return std::make_unique<GraphLayoutWorker>(2, false, g_settings->componentSeparation,
+                                                   1.333333, 42, useFast, threshold);
+    };
+
+    auto checkUpdates = [&](const std::vector<Update> &updates, bool cancelled) {
+        QVERIFY(updates.size() >= 3);
+        const int max = updates.front().max;
+        // Every OGDF node is one unit of layout work; plus the packing and finalizing steps.
+        QVERIFY(max > 2);
+        int previous = -1;
+        for (const Update &u : updates) {
+            QCOMPARE(u.max, max);
+            QVERIFY(u.value >= 0 && u.value < max);
+            QVERIFY(u.value >= previous);
+            previous = u.value;
+        }
+
+        // Stages in order: laying out, packing, finalizing, each stage contiguous.
+        const QStringList expectedOrder = {"Laying out graph...", "Packing components...", "Finalizing..."};
+        int stageIdx = 0;
+        for (const Update &u : updates) {
+            while (stageIdx < expectedOrder.size() && u.message != expectedOrder[stageIdx])
+                ++stageIdx;
+            QVERIFY2(stageIdx < expectedOrder.size(), qPrintable("unexpected message " + u.message));
+        }
+        QCOMPARE(updates.front().message, QString("Laying out graph..."));
+        QCOMPARE(updates.front().value, 0);
+
+        // The last two updates are the packing step at max - 2 and finalizing at max - 1.
+        const Update &packing = updates[updates.size() - 2];
+        const Update &finalizing = updates.back();
+        QCOMPARE(packing.message, QString("Packing components..."));
+        QCOMPARE(packing.value, max - 2);
+        QCOMPARE(finalizing.message, QString("Finalizing..."));
+        QCOMPARE(finalizing.value, max - 1);
+
+        if (!cancelled) {
+            // Without cancellation, layout updates must have advanced past the start.
+            bool advanced = false;
+            for (const Update &u : updates)
+                if (u.message == "Laying out graph..." && u.value > 0)
+                    advanced = true;
+            QVERIFY(advanced);
+        }
+    };
+
+    using Run = std::pair<std::vector<Update>, GraphLayout>;
+    auto runWithProgress = [&](bool useFast, int threshold, bool cancelFirst) {
+        auto worker = makeWorker(useFast, threshold);
+        std::vector<Update> updates;
+        std::mutex mutex;
+        QObject::connect(worker.get(), &GraphLayoutWorker::progress, worker.get(),
+                         [&](int value, int max, const QString &message) {
+                             std::lock_guard<std::mutex> lock(mutex);
+                             updates.push_back({value, max, message});
+                         }, Qt::DirectConnection);
+        if (cancelFirst)
+            worker->cancelLayout();
+        GraphLayout layout = worker->layoutGraph(*g_assemblyGraph);
+        return Run(std::move(updates), std::move(layout));
+    };
+
+    Run fmme = runWithProgress(true, 100, false);
+    Run fmmm = runWithProgress(false, 100, false);
+    Run cancelled = runWithProgress(true, 100, true);
+    checkUpdates(fmme.first, false);
+    checkUpdates(fmmm.first, false);
+    checkUpdates(cancelled.first, true);
+
+    // Reporting progress must not change the (seeded) layout.
+    auto plainFmme = makeWorker(true, 100)->layoutGraph(*g_assemblyGraph);
+    expectSameLayout(fmme.second, plainFmme);
+    auto plainFmmm = makeWorker(false, 100)->layoutGraph(*g_assemblyGraph);
+    expectSameLayout(fmmm.second, plainFmmm);
+}
+
+void BandageTests::progressBarRenders() {
+    // Regression test: the progress bar must paint into the dialog's pixels.
+    // Regions with and without fill must differ; a blank bar would be identical.
+    MyProgressDialog dlg(nullptr, "Laying out graph...", true, "Cancel layout", "Cancelling...", "info");
+    dlg.setWindowModality(Qt::WindowModal);
+    dlg.show();
+    QTest::qWaitForWindowExposed(&dlg);
+    auto *bar = dlg.findChild<QProgressBar *>();
+    QVERIFY(bar != nullptr);
+
+    dlg.setProgress(50, 100, "Laying out graph...");
+    QCOMPARE(bar->maximum(), 100);
+    QCOMPARE(bar->value(), 50);
+    QTest::qWait(100);
+
+    const QImage image = dlg.grab().toImage();
+    const QRect barRect = bar->geometry();
+    const int y = barRect.center().y();
+    const QColor filled = image.pixelColor(barRect.left() + barRect.width() / 4, y);
+    const QColor empty = image.pixelColor(barRect.left() + 3 * barRect.width() / 4, y);
+    QVERIFY2(filled != empty,
+             qPrintable(QString("progress bar not painted: filled=%1 empty=%2")
+                                .arg(filled.name(), empty.name())));
 }
 
 QTEST_MAIN(BandageTests)
