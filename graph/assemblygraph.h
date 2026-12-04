@@ -35,6 +35,7 @@
 #include <QString>
 #include <QPair>
 #include <QObject>
+#include <cstdint>
 #include <iterator>
 #include <memory>
 #include <string>

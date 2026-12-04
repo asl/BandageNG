@@ -142,14 +142,6 @@ jobs:
         with:
           submodules: recursive
 
-      - name: '🦀 Install Rust toolchain'
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: '🦀 Cache Rust crates'
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: crates/bandage_gbz_ffi
-
       - name: '⚙️ Grab cmake & ninja'
         uses: lukka/get-cmake@latest
 
