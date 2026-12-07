@@ -174,12 +174,12 @@ bool GbzSession::isGbzOrDbFile(const QString &fileName) {
     return isGbzMagicFile(fileName) || isSqliteGbzBaseFile(fileName);
 }
 
-Result<std::shared_ptr<GbzSession>> GbzSession::open(const QString &fileName) {
+bandage::Expected<std::shared_ptr<GbzSession>> GbzSession::open(const QString &fileName) {
     char *err = nullptr;
     QByteArray utf8 = fileName.toUtf8();
     BandageGbzSession *raw = bgz_open(utf8.constData(), &err);
     if (!raw)
-        return makeUnexpected(takeError(err, "Failed to open GBZ session"));
+        return bandage::createStringError(takeError(err, "Failed to open GBZ session"));
     return std::shared_ptr<GbzSession>(new GbzSession(fileName, raw));
 }
 
@@ -195,13 +195,13 @@ uint64_t GbzSession::totalPaths() const {
     return m_raw ? bgz_total_paths(m_raw) : 0;
 }
 
-Result<std::vector<GbzPathInfo>> GbzSession::listPaths() const {
+bandage::Expected<std::vector<GbzPathInfo>> GbzSession::listPaths() const {
     if (!m_raw)
-        return makeUnexpected("GBZ session is closed");
+        return bandage::createStringError("GBZ session is closed");
     char *err = nullptr;
     const BandageGbzPathList *list = bgz_list_paths(m_raw, &err);
     if (!list)
-        return makeUnexpected(takeError(err, "Failed to list GBZ paths"));
+        return bandage::createStringError(takeError(err, "Failed to list GBZ paths"));
 
     std::vector<GbzPathInfo> result;
     result.reserve(list->count);
@@ -222,7 +222,7 @@ Result<std::vector<GbzPathInfo>> GbzSession::listPaths() const {
     return result;
 }
 
-Result<GbzSubgraph> GbzSession::extractRegion(
+bandage::Expected<GbzSubgraph> GbzSession::extractRegion(
     const std::string &sample,
     std::optional<uint32_t> haplotype,
     const std::string &contig,
@@ -232,7 +232,7 @@ Result<GbzSubgraph> GbzSession::extractRegion(
     GbzSnarlMode snarlMode,
     uint64_t maxNodes) const {
     if (!m_raw)
-        return makeUnexpected("GBZ session is closed");
+        return bandage::createStringError("GBZ session is closed");
     char *err = nullptr;
     const int64_t hapArg = haplotype.has_value() ? static_cast<int64_t>(*haplotype) : -1;
     BandageGbzSubgraph *raw = bgz_extract_region(
@@ -247,19 +247,19 @@ Result<GbzSubgraph> GbzSession::extractRegion(
         maxNodes,
         &err);
     if (!raw)
-        return makeUnexpected(takeError(err, "GBZ region extraction failed"));
+        return bandage::createStringError(takeError(err, "GBZ region extraction failed"));
     return marshalSubgraph(raw);
 }
 
-Result<GbzSubgraph> GbzSession::extractNodes(
+bandage::Expected<GbzSubgraph> GbzSession::extractNodes(
     const std::vector<uint64_t> &nodeIds,
     uint32_t contextBp,
     GbzSnarlMode snarlMode,
     uint64_t maxNodes) const {
     if (!m_raw)
-        return makeUnexpected("GBZ session is closed");
+        return bandage::createStringError("GBZ session is closed");
     if (nodeIds.empty())
-        return makeUnexpected("No node IDs specified");
+        return bandage::createStringError("No node IDs specified");
     char *err = nullptr;
     BandageGbzSubgraph *raw = bgz_extract_nodes(
         m_raw,
@@ -270,21 +270,21 @@ Result<GbzSubgraph> GbzSession::extractNodes(
         maxNodes,
         &err);
     if (!raw)
-        return makeUnexpected(takeError(err, "GBZ node extraction failed"));
+        return bandage::createStringError(takeError(err, "GBZ node extraction failed"));
     return marshalSubgraph(raw);
 }
 
-Result<GbzSubgraph> GbzSession::extractEntire(uint64_t maxNodes) const {
+bandage::Expected<GbzSubgraph> GbzSession::extractEntire(uint64_t maxNodes) const {
     if (!m_raw)
-        return makeUnexpected("GBZ session is closed");
+        return bandage::createStringError("GBZ session is closed");
     char *err = nullptr;
     BandageGbzSubgraph *raw = bgz_extract_entire(m_raw, maxNodes, &err);
     if (!raw)
-        return makeUnexpected(takeError(err, "GBZ full graph extraction failed"));
+        return bandage::createStringError(takeError(err, "GBZ full graph extraction failed"));
     return marshalSubgraph(raw);
 }
 
-Result<void> GbzSession::createDbFromGbz(
+bandage::Error GbzSession::createDbFromGbz(
     const QString &gbzPath,
     const QString &outDbPath,
     const std::string &referenceSamplesSpaceSep) {
@@ -294,19 +294,19 @@ Result<void> GbzSession::createDbFromGbz(
     const char *refPtr = referenceSamplesSpaceSep.empty() ? nullptr : referenceSamplesSpaceSep.c_str();
     uint8_t ok = bgz_create_db_from_file(inUtf8.constData(), outUtf8.constData(), refPtr, &err);
     if (ok == 0)
-        return makeUnexpected(takeError(err, "Failed to build GBZ-base SQLite database"));
-    return {};
+        return bandage::createStringError(takeError(err, "Failed to build GBZ-base SQLite database"));
+    return bandage::Error::success();
 }
 
-Result<void> GbzSession::writeSyntheticTestGbz(
+bandage::Error GbzSession::writeSyntheticTestGbz(
     const QString &outGbzPath,
     bool pggbHaplotypeOnly) {
     char *err = nullptr;
     QByteArray outUtf8 = outGbzPath.toUtf8();
     uint8_t ok = bgz_write_synthetic_test_gbz(outUtf8.constData(), pggbHaplotypeOnly ? 1 : 0, &err);
     if (ok == 0)
-        return makeUnexpected(takeError(err, "Failed to write synthetic test GBZ"));
-    return {};
+        return bandage::createStringError(takeError(err, "Failed to write synthetic test GBZ"));
+    return bandage::Error::success();
 }
 
 } // namespace io

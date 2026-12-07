@@ -237,7 +237,8 @@ public:
 
     // Walks
     tsl::htrie_map<char, Walk> m_deBruijnGraphWalks;
-    const Walk *findWalk(const std::string &name) const;
+    void addWalk(Walk walk, bool hasExplicitRange = false);
+    const Walk *findWalk(std::string_view name) const;
 
     int m_nodeCount;
     int m_edgeCount;

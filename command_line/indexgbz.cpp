@@ -68,12 +68,12 @@ int handleIndexGbzCmd(QApplication *app,
     if (cmd.m_listPaths) {
         auto sessionRes = io::GbzSession::open(inputPath);
         if (!sessionRes) {
-            err << "Bandage-NG error: " << QString::fromStdString(sessionRes.error()) << Qt::endl;
+            err << "Bandage-NG error: " << QString::fromStdString(bandage::toString(sessionRes.takeError())) << Qt::endl;
             return 1;
         }
         auto pathsRes = (*sessionRes)->listPaths();
         if (!pathsRes) {
-            err << "Bandage-NG error: " << QString::fromStdString(pathsRes.error()) << Qt::endl;
+            err << "Bandage-NG error: " << QString::fromStdString(bandage::toString(pathsRes.takeError())) << Qt::endl;
             return 1;
         }
 
@@ -114,9 +114,8 @@ int handleIndexGbzCmd(QApplication *app,
         refSamples += cmd.m_referenceSamples[i];
     }
 
-    auto res = io::GbzSession::createDbFromGbz(inputPath, outPath, refSamples);
-    if (!res) {
-        err << "Bandage-NG error: " << QString::fromStdString(res.error()) << Qt::endl;
+    if (auto res = io::GbzSession::createDbFromGbz(inputPath, outPath, refSamples)) {
+        err << "Bandage-NG error: " << QString::fromStdString(bandage::toString(std::move(res))) << Qt::endl;
         return 1;
     }
 

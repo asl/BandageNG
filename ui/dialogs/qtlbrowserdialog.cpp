@@ -18,7 +18,7 @@
 #include "qtlbrowserdialog.h"
 
 #include "graph/genomicregion.h"
-#include "io/gbz_result.h"
+#include "program/llvm.h"
 #ifdef BANDAGE_ENABLE_GBZ
 #include "io/gbz_session.h"
 #endif
@@ -81,12 +81,14 @@ bool parseU64Token(const QString &token, uint64_t *out) {
 
 bool isCoordinateText(const QString &s, uint64_t *outVal) {
     const QString trimmed = s.trimmed();
-    if (trimmed.isEmpty() || trimmed.contains(':') || trimmed.contains('-') || trimmed.contains('+'))
+    if (trimmed.isEmpty())
         return false;
-    auto res = graph::GenomicRegion::parse(QString("c:%1+1").arg(trimmed));
-    if (!res)
+    auto res = graph::GenomicRegion::parseCoordinate(trimmed.toStdString());
+    if (!res) {
+        bandage::consumeError(res.takeError());
         return false;
-    *outVal = res->start;
+    }
+    *outVal = *res;
     return true;
 }
 
@@ -432,7 +434,9 @@ void QtlBrowserDialog::refresh() {
     if (m_graph.hasGbzSession()) {
         hasGbz = true;
         auto pathsRes = m_graph.gbzSession()->listPaths();
-        if (pathsRes) {
+        if (!pathsRes) {
+            bandage::consumeError(pathsRes.takeError());
+        } else {
             for (const auto &p : *pathsRes) {
                 if (p.isIndexed == 0)
                     continue;
@@ -464,11 +468,13 @@ void QtlBrowserDialog::refresh() {
             choice.isIndexed = 1;
             m_pathChoices.push_back(choice);
         }
+        std::string key;
         for (auto it = m_graph.m_deBruijnGraphPaths.begin(); it != m_graph.m_deBruijnGraphPaths.end(); ++it) {
-            if (!seen.insert(it.key()).second)
+            it.key(key);
+            if (!seen.insert(key).second)
                 continue;
             QtlPathChoice choice;
-            choice.fullName = QString::fromStdString(it.key());
+            choice.fullName = QString::fromStdString(key);
             choice.contig = choice.fullName;
             choice.lengthBp = static_cast<uint64_t>(std::max<qint64>(0, it.value().getLength()));
             choice.isIndexed = 1;
@@ -866,19 +872,21 @@ void QtlBrowserDialog::buildGbzDbCache() {
     m_buildDbButton->setEnabled(false);
     m_statusLabel->setText("Building .gbz.db SQLite cache (this may take a moment for large graphs)...");
 
-    auto *watcher = new QFutureWatcher<io::Result<void>>(this);
-    connect(watcher, &QFutureWatcher<io::Result<void>>::finished,
+    auto *watcher = new QFutureWatcher<bandage::Error>(this);
+    connect(watcher, &QFutureWatcher<bandage::Error>::finished,
             this, [this, watcher, outPath]() {
                 auto res = watcher->future().takeResult();
                 watcher->deleteLater();
-                if (!res) {
+                if (res) {
                     updateStatusLabel();
                     QMessageBox::warning(this, "Error building .gbz.db cache",
-                                         QString::fromStdString(res.error()));
+                                         QString::fromStdString(bandage::toString(std::move(res))));
                     return;
                 }
                 if (auto openRes = io::GbzSession::open(outPath))
                     m_graph.setGbzSession(*openRes);
+                else
+                    bandage::consumeError(openRes.takeError());
                 refresh();
                 emit gbzDbCreated(outPath);
             });

@@ -192,7 +192,7 @@ endif()
 
 add_library(BandageIo STATIC ${BANDAGE_IO_SOURCES})
 target_include_directories(BandageIo PUBLIC "${CMAKE_SOURCE_DIR}")
-target_link_libraries(BandageIo PRIVATE Qt6::Gui Qt6::Widgets Qt6::Network foonathan::lexy)
+target_link_libraries(BandageIo PUBLIC llvmSupport foonathan::lexy PRIVATE Qt6::Gui Qt6::Widgets Qt6::Network)
 if(BANDAGE_GBZ_ENABLED)
   target_link_libraries(BandageIo PRIVATE bandage_gbz_ffi)
 endif()

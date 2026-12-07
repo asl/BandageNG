@@ -51,6 +51,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <charconv>
 #include <iterator>
 #include <limits>
 #include <cmath>
@@ -184,41 +185,16 @@ bandage::Error AssemblyGraph::populateFromGbzSubgraph(const io::GbzSubgraph &sub
         if (p.nodes().size() != walkNodes.size())
             continue;
 
-        std::string sample = w.sample.empty() ? "unknown" : w.sample;
-        std::string contig = w.contig.empty() ? "unknown" : w.contig;
         uint64_t len = static_cast<uint64_t>(std::max<int>(0, p.getLength()));
         uint64_t seqStart = w.hasCoords ? w.seqStart : 0;
         uint64_t seqEnd = w.hasCoords ? w.seqEnd : (seqStart + len);
 
-        std::string baseKey = sample + "#" + std::to_string(w.haplotype) + "#" + contig;
-        std::string walkKey = baseKey;
-        if (m_deBruijnGraphWalks.find(walkKey) != m_deBruijnGraphWalks.end()) {
-            if (w.hasCoords) {
-                std::string rangedKey = baseKey + ":" + std::to_string(seqStart) + "-" + std::to_string(seqEnd);
-                if (m_deBruijnGraphWalks.find(rangedKey) == m_deBruijnGraphWalks.end()) {
-                    walkKey = std::move(rangedKey);
-                } else {
-                    int suffix = 2;
-                    while (m_deBruijnGraphWalks.find(rangedKey + "#" + std::to_string(suffix)) != m_deBruijnGraphWalks.end())
-                        ++suffix;
-                    walkKey = rangedKey + "#" + std::to_string(suffix);
-                }
-            } else {
-                int suffix = 2;
-                while (m_deBruijnGraphWalks.find(baseKey + "#" + std::to_string(suffix)) != m_deBruijnGraphWalks.end())
-                    ++suffix;
-                walkKey = baseKey + "#" + std::to_string(suffix);
-            }
-        }
-
-        m_deBruijnGraphWalks.emplace(std::move(walkKey),
-                                     Walk{std::move(sample),
-                                          seqStart, seqEnd,
-                                          static_cast<unsigned>(w.haplotype),
-                                          std::move(p),
-                                          std::move(contig),
-                                          w.hasCoords,
-                                          w.hasCoords});
+        addWalk(Walk{w.sample,
+                     seqStart, seqEnd,
+                     static_cast<unsigned>(w.haplotype),
+                     std::move(p),
+                     w.contig},
+                w.hasCoords);
     }
 
     determineGraphInfo();
@@ -249,7 +225,7 @@ bandage::Error AssemblyGraph::sliceGbzRegion(const graph::GenomicRegion &region,
         static_cast<io::GbzSnarlMode>(snarlMode),
         maxNodes);
     if (!subOrErr)
-        return bandage::createStringError(subOrErr.error());
+        return subOrErr.takeError();
 
     return populateFromGbzSubgraph(*subOrErr, /*isWindowSlice=*/true);
 #else
@@ -568,7 +544,7 @@ AssemblyGraph::StorageAccount AssemblyGraph::storageAccount() const {
     for (auto it = m_deBruijnGraphWalks.begin(); it != m_deBruijnGraphWalks.end(); ++it) {
         it.key(key);
         const Walk &walk = it.value();
-        account.walkBytes += key.size() + sizeof(Walk) + stringHeapBytes(walk.sampleId);
+        account.walkBytes += key.size() + sizeof(Walk) + stringHeapBytes(walk.sampleId) + stringHeapBytes(walk.seqId);
         account.walkBytes += walk.walk.nodes().capacity() * sizeof(OrientedNode);
         account.walkBytes += walk.walk.edges().capacity() * sizeof(DeBruijnEdge *);
     }
@@ -2273,14 +2249,77 @@ QColor AssemblyGraph::getCustomColourForDisplay(OrientedNode node) const {
     return g_settings->defaultCustomNodeColour;
 }
 
-const Walk *AssemblyGraph::findWalk(const std::string &name) const {
+void AssemblyGraph::addWalk(Walk walk, bool hasExplicitRange) {
+    if (walk.sampleId.empty())
+        walk.sampleId = "unknown";
+    if (walk.seqId.empty())
+        walk.seqId = "unknown";
+
+    std::string walkKey = walk.sampleId + "#" + std::to_string(walk.hapIndex) + "#" + walk.seqId;
+    if (m_deBruijnGraphWalks.find(walkKey) != m_deBruijnGraphWalks.end()) {
+        std::string prefix = hasExplicitRange
+            ? (walkKey + ":" + std::to_string(walk.seqStart) + "-" + std::to_string(walk.seqEnd))
+            : walkKey;
+
+        if (hasExplicitRange && m_deBruijnGraphWalks.find(prefix) == m_deBruijnGraphWalks.end()) {
+            walkKey = std::move(prefix);
+        } else {
+            prefix.push_back('#');
+            uint64_t maxSuffix = 1;
+            std::string keyBuf;
+            auto [first, last] = m_deBruijnGraphWalks.equal_prefix_range(prefix);
+            for (auto it = first; it != last; ++it) {
+                it.key(keyBuf);
+                if (keyBuf.size() <= prefix.size())
+                    continue;
+                const std::string_view suffixView(keyBuf.data() + prefix.size(),
+                                                   keyBuf.size() - prefix.size());
+                uint64_t suffixNum = 0;
+                auto [ptr, ec] = std::from_chars(suffixView.data(),
+                                                 suffixView.data() + suffixView.size(),
+                                                 suffixNum);
+                if (ec == std::errc{} && ptr == suffixView.data() + suffixView.size() &&
+                    suffixNum > maxSuffix) {
+                    maxSuffix = suffixNum;
+                }
+            }
+            walkKey = prefix + std::to_string(maxSuffix + 1);
+        }
+    }
+
+    m_deBruijnGraphWalks.emplace(std::move(walkKey), std::move(walk));
+}
+
+const Walk *AssemblyGraph::findWalk(std::string_view name) const {
     if (auto it = m_deBruijnGraphWalks.find(name); it != m_deBruijnGraphWalks.end())
         return &(*it);
 
+    if (const size_t firstHash = name.find('#'); firstHash != std::string_view::npos) {
+        std::string keyBuf;
+        auto [first, last] = m_deBruijnGraphWalks.equal_prefix_range(name);
+        for (auto it = first; it != last; ++it) {
+            it.key(keyBuf);
+            if (keyBuf.size() > name.size() &&
+                (keyBuf[name.size()] == ':' || keyBuf[name.size()] == '#')) {
+                return &(*it);
+            }
+        }
+
+        // Handle optional "sample#seqId" shorthand (omitting haplotype index)
+        if (name.find('#', firstHash + 1) == std::string_view::npos) {
+            const std::string_view samplePart = name.substr(0, firstHash);
+            const std::string_view seqPart = name.substr(firstHash + 1);
+            auto [sFirst, sLast] = m_deBruijnGraphWalks.equal_prefix_range(name.substr(0, firstHash + 1));
+            for (auto it = sFirst; it != sLast; ++it) {
+                if (it->sampleId == samplePart && it->seqId == seqPart)
+                    return &(*it);
+            }
+        }
+        return nullptr;
+    }
+
     for (const auto &walk : m_deBruijnGraphWalks) {
-        const std::string panSnKey =
-                walk.sampleId + "#" + std::to_string(walk.hapIndex) + "#" + walk.seqId;
-        if (walk.seqId == name || panSnKey == name)
+        if (walk.seqId == name)
             return &walk;
     }
 

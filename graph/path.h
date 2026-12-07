@@ -128,8 +128,6 @@ struct Walk {
     unsigned hapIndex = 0;
     Path walk;
     std::string seqId;
-    bool hasSeqStart = false;
-    bool hasSeqEnd = false;
 };
 
 #endif // PATH_H

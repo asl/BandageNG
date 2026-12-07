@@ -17,12 +17,19 @@
 
 #include "genomicregion.h"
 
+#include <lexy/action/parse.hpp>
+#include <lexy/callback.hpp>
+#include <lexy/dsl.hpp>
+#include <lexy/grammar.hpp>
+#include <lexy/input/string_input.hpp>
+#include <lexy_ext/report_error.hpp>
+
 #include <algorithm>
 #include <cctype>
-#include <charconv>
-#include <cmath>
-#include <cstdlib>
+#include <iterator>
 #include <limits>
+#include <optional>
+#include <string>
 #include <string_view>
 
 namespace graph {
@@ -37,174 +44,317 @@ std::string_view trimView(std::string_view sv) {
     return sv;
 }
 
-bool endsWith(std::string_view str, std::string_view suffix) {
-    return str.size() >= suffix.size() &&
-           str.compare(str.size() - suffix.size(), suffix.size(), suffix) == 0;
+struct ParsedCoord {
+    uint64_t value = 0;
+    bool overflow = false;
+};
+
+enum class IntervalKind {
+    Range,
+    CenterPlusMinus,
+    StartLength
+};
+
+struct IntervalRhs {
+    IntervalKind kind = IntervalKind::Range;
+    ParsedCoord coord;
+};
+
+struct ParsedInterval {
+    IntervalKind kind = IntervalKind::Range;
+    ParsedCoord lhs;
+    ParsedCoord rhs;
+};
+
+struct ParsedTarget {
+    std::string_view first;
+    std::optional<std::string_view> second;
+    std::optional<std::string_view> third;
+};
+
+struct ParsedRegion {
+    ParsedTarget target;
+    ParsedInterval interval;
+};
+
+uint64_t scaleCoordinate(uint64_t intPart,
+                         std::optional<std::string_view> fracDigits,
+                         uint64_t multiplier,
+                         bool &overflow) {
+    const uint64_t maxVal = std::numeric_limits<uint64_t>::max();
+    if (intPart > maxVal / multiplier) {
+        overflow = true;
+        return 0;
+    }
+
+    uint64_t total = intPart * multiplier;
+    if (!fracDigits || fracDigits->empty())
+        return total;
+
+    constexpr size_t kMaxFracDigits = 9;
+    const size_t usedDigits = std::min(fracDigits->size(), kMaxFracDigits);
+    uint64_t fracNum = 0;
+    uint64_t denom = 1;
+    for (size_t i = 0; i < usedDigits; ++i) {
+        fracNum = fracNum * 10 + static_cast<uint64_t>((*fracDigits)[i] - '0');
+        denom *= 10;
+    }
+    if (fracDigits->size() > kMaxFracDigits && (*fracDigits)[kMaxFracDigits] >= '5')
+        ++fracNum;
+
+    // fracNum <= 10^9 and multiplier <= 10^6, so fracNum * multiplier <= 10^15 (fits in uint64_t).
+    const uint64_t scaledFrac = (fracNum * multiplier + denom / 2) / denom;
+    if (total > maxVal - scaledFrac) {
+        overflow = true;
+        return 0;
+    }
+    return total + scaledFrac;
 }
 
-io::Result<uint64_t> parseCoordinateValue(std::string_view raw) {
-    raw = trimView(raw);
-    if (raw.empty())
-        return io::makeUnexpected("Empty coordinate value");
+namespace grammar {
+    namespace dsl = lexy::dsl;
 
-    std::string clean;
-    clean.reserve(raw.size());
-    for (char c : raw) {
-        if (c == ',' || c == '_')
-            continue;
-        clean.push_back(c);
+    struct frac_digits {
+        static constexpr auto name = "fractional digits";
+        static constexpr auto rule = dsl::capture(dsl::digits<>);
+        static constexpr auto value = lexy::as_string<std::string_view>;
+    };
+
+    struct unit_multiplier {
+        struct mb {
+            static constexpr auto rule =
+                dsl::ascii::case_folding(LEXY_LIT("m")) >> dsl::if_(dsl::ascii::case_folding(LEXY_LIT("b")));
+            static constexpr auto value = lexy::constant(std::uint64_t{1000000});
+        };
+        struct kb {
+            static constexpr auto rule =
+                dsl::ascii::case_folding(LEXY_LIT("k")) >> dsl::if_(dsl::ascii::case_folding(LEXY_LIT("b")));
+            static constexpr auto value = lexy::constant(std::uint64_t{1000});
+        };
+        struct bp {
+            static constexpr auto rule = dsl::ascii::case_folding(LEXY_LIT("bp"));
+            static constexpr auto value = lexy::constant(std::uint64_t{1});
+        };
+
+        static constexpr auto rule = dsl::p<mb> | dsl::p<kb> | dsl::p<bp> | (dsl::else_ >> dsl::nullopt);
+        static constexpr auto value = lexy::callback<std::uint64_t>(
+            [](std::uint64_t mult) { return mult; },
+            [](lexy::nullopt) { return std::uint64_t{1}; });
+    };
+
+    struct coord_value {
+        static constexpr auto name = "coordinate value";
+        static constexpr auto rule =
+            dsl::integer<std::uint64_t>(dsl::digits<>.sep(LEXY_ASCII_ONE_OF(",_"))) +
+            dsl::opt(dsl::period >> dsl::p<frac_digits>) +
+            dsl::p<unit_multiplier>;
+        static constexpr auto value = lexy::callback<ParsedCoord>(
+            [](std::uint64_t intPart, std::optional<std::string_view> frac, std::uint64_t mult) {
+                bool ov = false;
+                uint64_t v = scaleCoordinate(intPart, frac, mult, ov);
+                return ParsedCoord{v, ov};
+            });
+    };
+
+    struct single_coordinate {
+        static constexpr auto name = "genomic coordinate";
+        static constexpr auto rule = dsl::p<coord_value> + dsl::eof;
+        static constexpr auto value = lexy::forward<ParsedCoord>;
+    };
+
+    struct interval_rhs {
+        struct pm_ascii {
+            static constexpr auto rule =
+                LEXY_LIT("+-") >> dsl::while_(dsl::ascii::space) + dsl::p<coord_value>;
+            static constexpr auto value = lexy::callback<IntervalRhs>(
+                [](ParsedCoord rhs) { return IntervalRhs{IntervalKind::CenterPlusMinus, rhs}; });
+        };
+        struct pm_unicode {
+            static constexpr auto rule =
+                LEXY_LIT("\xC2\xB1") >> dsl::while_(dsl::ascii::space) + dsl::p<coord_value>;
+            static constexpr auto value = lexy::callback<IntervalRhs>(
+                [](ParsedCoord rhs) { return IntervalRhs{IntervalKind::CenterPlusMinus, rhs}; });
+        };
+        struct start_len {
+            static constexpr auto rule =
+                dsl::lit_c<'+'> >> dsl::while_(dsl::ascii::space) + dsl::p<coord_value>;
+            static constexpr auto value = lexy::callback<IntervalRhs>(
+                [](ParsedCoord rhs) { return IntervalRhs{IntervalKind::StartLength, rhs}; });
+        };
+        struct range_dots {
+            static constexpr auto rule =
+                LEXY_LIT("..") >> dsl::while_(dsl::ascii::space) + dsl::p<coord_value>;
+            static constexpr auto value = lexy::callback<IntervalRhs>(
+                [](ParsedCoord rhs) { return IntervalRhs{IntervalKind::Range, rhs}; });
+        };
+        struct range_dash {
+            static constexpr auto rule =
+                dsl::lit_c<'-'> >> dsl::while_(dsl::ascii::space) + dsl::p<coord_value>;
+            static constexpr auto value = lexy::callback<IntervalRhs>(
+                [](ParsedCoord rhs) { return IntervalRhs{IntervalKind::Range, rhs}; });
+        };
+
+        static constexpr auto rule =
+            dsl::p<pm_ascii> | dsl::p<pm_unicode> | dsl::p<start_len> | dsl::p<range_dots> | dsl::p<range_dash>;
+        static constexpr auto value = lexy::forward<IntervalRhs>;
+    };
+
+    struct coord_interval {
+        static constexpr auto name = "genomic interval";
+        static constexpr auto rule =
+            dsl::p<coord_value> + dsl::while_(dsl::ascii::space) + dsl::p<interval_rhs>;
+        static constexpr auto value = lexy::callback<ParsedInterval>(
+            [](ParsedCoord lhs, IntervalRhs rhs) {
+                return ParsedInterval{rhs.kind, lhs, rhs.coord};
+            });
+    };
+
+    struct target_spec {
+        static constexpr auto name = "target sequence name";
+        static constexpr auto name_char = dsl::ascii::graph - dsl::lit_c<'#'> - dsl::lit_c<':'>;
+
+        struct part {
+            static constexpr auto rule = dsl::identifier(name_char);
+            static constexpr auto value = lexy::as_string<std::string_view>;
+        };
+
+        struct opt_part {
+            static constexpr auto rule = dsl::capture(dsl::token(dsl::while_(name_char)));
+            static constexpr auto value = lexy::as_string<std::string_view>;
+        };
+
+        struct hap_then_contig {
+            static constexpr auto rule = dsl::lit_c<'#'> >> dsl::p<opt_part>;
+            static constexpr auto value = lexy::forward<std::string_view>;
+        };
+
+        struct tail {
+            static constexpr auto rule =
+                dsl::lit_c<'#'> >> dsl::p<opt_part> + dsl::opt(dsl::p<hap_then_contig>);
+            static constexpr auto value = lexy::callback<std::pair<std::string_view, std::optional<std::string_view>>>(
+                [](std::string_view second, std::optional<std::string_view> third) {
+                    return std::make_pair(second, third);
+                });
+        };
+
+        static constexpr auto rule = dsl::p<part> + dsl::opt(dsl::p<tail>);
+        static constexpr auto value = lexy::callback<ParsedTarget>(
+            [](std::string_view first, std::optional<std::pair<std::string_view, std::optional<std::string_view>>> rest) {
+                if (!rest)
+                    return ParsedTarget{first, std::nullopt, std::nullopt};
+                return ParsedTarget{first, rest->first, rest->second};
+            });
+    };
+
+    struct hap_index {
+        static constexpr auto name = "haplotype index";
+        static constexpr auto rule = dsl::integer<std::uint32_t>(dsl::digits<>) + dsl::eof;
+        static constexpr auto value = lexy::as_integer<std::uint32_t>;
+    };
+
+    struct region_spec {
+        static constexpr auto name = "genomic region specification";
+        static constexpr auto rule =
+            dsl::p<target_spec> + dsl::while_(dsl::ascii::space) +
+            dsl::lit_c<':'> + dsl::while_(dsl::ascii::space) +
+            dsl::p<coord_interval> + dsl::eof;
+        static constexpr auto value = lexy::callback<ParsedRegion>(
+            [](ParsedTarget target, ParsedInterval interval) {
+                return ParsedRegion{target, interval};
+            });
+    };
+} // namespace grammar
+
+template <typename Production>
+bandage::Expected<typename decltype(Production::value)::return_type>
+parseWithLexy(std::string_view input, const char *prefix) {
+    std::string errMsg;
+    auto sink = lexy_ext::report_error.to(std::back_inserter(errMsg));
+    auto res = lexy::parse<Production>(lexy::string_input(input.data(), input.size()), sink);
+    if (!res.has_value()) {
+        while (!errMsg.empty() && (errMsg.back() == '\n' || errMsg.back() == '\r'))
+            errMsg.pop_back();
+        if (errMsg.empty())
+            return bandage::createStringError(std::string(prefix) + " in '" + std::string(input) + "'");
+        return bandage::createStringError(std::string(prefix) + ": " + errMsg);
     }
-    if (clean.empty())
-        return io::makeUnexpected("Invalid coordinate: '" + std::string(raw) + "'");
-
-    uint64_t multiplier = 1;
-    std::string lower;
-    lower.reserve(clean.size());
-    for (char c : clean)
-        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-
-    std::string_view numPart(clean);
-    if (endsWith(lower, "mb") || endsWith(lower, "m")) {
-        multiplier = 1000000ULL;
-        numPart.remove_suffix(endsWith(lower, "mb") ? 2 : 1);
-    } else if (endsWith(lower, "kb") || endsWith(lower, "k")) {
-        multiplier = 1000ULL;
-        numPart.remove_suffix(endsWith(lower, "kb") ? 2 : 1);
-    } else if (endsWith(lower, "bp")) {
-        numPart.remove_suffix(2);
-    }
-
-    if (numPart.empty())
-        return io::makeUnexpected("Missing numeric value in coordinate '" + std::string(raw) + "'");
-
-    if (numPart.find('.') != std::string_view::npos) {
-        // Parse decimal with suffixes (e.g., 85.4M)
-        char *endPtr = nullptr;
-        std::string tmp(numPart);
-        double val = std::strtod(tmp.c_str(), &endPtr);
-        if (endPtr != tmp.c_str() + tmp.size() || !std::isfinite(val) || val < 0.0)
-            return io::makeUnexpected("Invalid coordinate '" + std::string(raw) + "'");
-        long double scaled = static_cast<long double>(val) * static_cast<long double>(multiplier);
-        if (scaled > static_cast<long double>(std::numeric_limits<uint64_t>::max()))
-            return io::makeUnexpected("Coordinate overflow in '" + std::string(raw) + "'");
-        return static_cast<uint64_t>(std::llround(scaled));
-    }
-
-    uint64_t baseVal = 0;
-    auto [ptr, ec] = std::from_chars(numPart.data(), numPart.data() + numPart.size(), baseVal);
-    if (ec != std::errc{} || ptr != numPart.data() + numPart.size())
-        return io::makeUnexpected("Invalid numeric coordinate '" + std::string(raw) + "'");
-
-    if (baseVal > std::numeric_limits<uint64_t>::max() / multiplier)
-        return io::makeUnexpected("Coordinate overflow in '" + std::string(raw) + "'");
-    return baseVal * multiplier;
+    return res.value();
 }
 
 } // namespace
 
-io::Result<GenomicRegion> GenomicRegion::parse(const std::string &spec) {
+bandage::Expected<uint64_t> GenomicRegion::parseCoordinate(std::string_view spec) {
     std::string_view sv = trimView(spec);
     if (sv.empty())
-        return io::makeUnexpected("Empty region specification");
+        return bandage::createStringError("Empty coordinate value");
 
-    size_t colonPos = sv.rfind(':');
-    if (colonPos == std::string_view::npos || colonPos == 0 || colonPos + 1 >= sv.size()) {
-        return io::makeUnexpected(
-            "Expected '<target>:<start>-<end>' (e.g. 'chr1:1000-5000' or 'CHM13#0#chr1:100k-200k'), got '" +
-            std::string(sv) + "'");
-    }
+    auto parsed = parseWithLexy<grammar::single_coordinate>(sv, "Invalid coordinate");
+    if (!parsed)
+        return parsed.takeError();
+    if (parsed->overflow)
+        return bandage::createStringError("Coordinate overflow in '" + std::string(sv) + "'");
+    return parsed->value;
+}
 
-    std::string_view target = trimView(sv.substr(0, colonPos));
-    std::string_view coords = trimView(sv.substr(colonPos + 1));
+bandage::Expected<GenomicRegion> GenomicRegion::parse(std::string_view spec) {
+    std::string_view sv = trimView(spec);
+    if (sv.empty())
+        return bandage::createStringError("Empty region specification");
+
+    auto parsed = parseWithLexy<grammar::region_spec>(sv, "Invalid genomic region");
+    if (!parsed)
+        return parsed.takeError();
+
+    if (parsed->interval.lhs.overflow || parsed->interval.rhs.overflow)
+        return bandage::createStringError("Coordinate overflow in '" + std::string(sv) + "'");
 
     GenomicRegion region;
-    size_t firstHash = target.find('#');
-    if (firstHash == std::string_view::npos) {
-        region.contig = std::string(target);
+    if (!parsed->target.second) {
+        region.contig = std::string(parsed->target.first);
+    } else if (!parsed->target.third) {
+        region.sample = std::string(parsed->target.first);
+        region.contig = std::string(*parsed->target.second);
     } else {
-        size_t secondHash = target.find('#', firstHash + 1);
-        region.sample = std::string(target.substr(0, firstHash));
-        if (secondHash == std::string_view::npos) {
-            region.contig = std::string(target.substr(firstHash + 1));
-        } else {
-            std::string_view hapStr = target.substr(firstHash + 1, secondHash - firstHash - 1);
-            if (!hapStr.empty()) {
-                uint32_t hapVal = 0;
-                auto [hptr, hec] = std::from_chars(hapStr.data(), hapStr.data() + hapStr.size(), hapVal);
-                if (hec != std::errc{} || hptr != hapStr.data() + hapStr.size()) {
-                    return io::makeUnexpected("Invalid haplotype index '" + std::string(hapStr) +
-                                              "' in '" + std::string(target) + "'");
-                }
-                region.haplotype = hapVal;
-            }
-            region.contig = std::string(target.substr(secondHash + 1));
+        region.sample = std::string(parsed->target.first);
+        std::string_view hapStr = *parsed->target.second;
+        if (!hapStr.empty()) {
+            auto hapRes = parseWithLexy<grammar::hap_index>(hapStr, "Invalid haplotype index");
+            if (!hapRes)
+                return hapRes.takeError();
+            region.haplotype = *hapRes;
         }
+        region.contig = std::string(*parsed->target.third);
     }
 
     if (region.contig.empty())
-        return io::makeUnexpected("Empty contig name in region '" + std::string(sv) + "'");
+        return bandage::createStringError("Empty contig name in region '" + std::string(sv) + "'");
 
-    // Supported coordinate formats:
-    // 1. start-end
-    // 2. start..end
-    // 3. center+-halfwin or center±halfwin (e.g. chr1:100k+-50k)
-    // 4. start+length (e.g. chr1:100k+100k)
-    if (size_t pmPos = coords.find("+-"); pmPos != std::string_view::npos) {
-        auto center = parseCoordinateValue(coords.substr(0, pmPos));
-        if (!center) return io::makeUnexpected(center.error());
-        auto half = parseCoordinateValue(coords.substr(pmPos + 2));
-        if (!half) return io::makeUnexpected(half.error());
-        region.start = (*center > *half) ? (*center - *half) : 0;
-        region.end = (*center <= std::numeric_limits<uint64_t>::max() - *half)
-                         ? (*center + *half)
-                         : std::numeric_limits<uint64_t>::max();
-    } else if (size_t uniPm = coords.find("\xC2\xB1"); uniPm != std::string_view::npos) {
-        auto center = parseCoordinateValue(coords.substr(0, uniPm));
-        if (!center) return io::makeUnexpected(center.error());
-        auto half = parseCoordinateValue(coords.substr(uniPm + 2));
-        if (!half) return io::makeUnexpected(half.error());
-        region.start = (*center > *half) ? (*center - *half) : 0;
-        region.end = (*center <= std::numeric_limits<uint64_t>::max() - *half)
-                         ? (*center + *half)
-                         : std::numeric_limits<uint64_t>::max();
-    } else if (size_t plusPos = coords.find('+'); plusPos != std::string_view::npos) {
-        auto startVal = parseCoordinateValue(coords.substr(0, plusPos));
-        if (!startVal) return io::makeUnexpected(startVal.error());
-        auto lenVal = parseCoordinateValue(coords.substr(plusPos + 1));
-        if (!lenVal) return io::makeUnexpected(lenVal.error());
-        region.start = *startVal;
-        region.end = (*startVal <= std::numeric_limits<uint64_t>::max() - *lenVal)
-                         ? (*startVal + *lenVal)
-                         : std::numeric_limits<uint64_t>::max();
-    } else if (size_t dotsPos = coords.find(".."); dotsPos != std::string_view::npos) {
-        auto startVal = parseCoordinateValue(coords.substr(0, dotsPos));
-        if (!startVal) return io::makeUnexpected(startVal.error());
-        auto endVal = parseCoordinateValue(coords.substr(dotsPos + 2));
-        if (!endVal) return io::makeUnexpected(endVal.error());
-        region.start = *startVal;
-        region.end = *endVal;
-    } else if (size_t dashPos = coords.find('-'); dashPos != std::string_view::npos) {
-        auto startVal = parseCoordinateValue(coords.substr(0, dashPos));
-        if (!startVal) return io::makeUnexpected(startVal.error());
-        auto endVal = parseCoordinateValue(coords.substr(dashPos + 1));
-        if (!endVal) return io::makeUnexpected(endVal.error());
-        region.start = *startVal;
-        region.end = *endVal;
-    } else {
-        return io::makeUnexpected("Expected start-end, start..end, center+-halfwin, or start+len after ':' (got '" +
-                                  std::string(coords) + "')");
+    const uint64_t a = parsed->interval.lhs.value;
+    const uint64_t b = parsed->interval.rhs.value;
+    const uint64_t maxVal = std::numeric_limits<uint64_t>::max();
+
+    switch (parsed->interval.kind) {
+        case IntervalKind::Range:
+            region.start = a;
+            region.end = b;
+            break;
+        case IntervalKind::CenterPlusMinus:
+            region.start = (a > b) ? (a - b) : 0;
+            region.end = (a <= maxVal - b) ? (a + b) : maxVal;
+            break;
+        case IntervalKind::StartLength:
+            region.start = a;
+            region.end = (a <= maxVal - b) ? (a + b) : maxVal;
+            break;
     }
 
     if (region.end <= region.start) {
-        return io::makeUnexpected("Region end (" + std::to_string(region.end) +
-                                  ") must be greater than start (" + std::to_string(region.start) + ")");
+        return bandage::createStringError(
+            "Region end (" + std::to_string(region.end) +
+            ") must be greater than start (" + std::to_string(region.start) + ")");
     }
 
     return region;
-}
-
-io::Result<GenomicRegion> GenomicRegion::parse(const QString &spec) {
-    return parse(spec.toStdString());
 }
 
 std::string GenomicRegion::targetName() const {

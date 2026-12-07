@@ -184,9 +184,9 @@ namespace graph {
                 return startingNodes;
             }
             case AROUND_REGION: {
-                auto parsed = GenomicRegion::parse(graphScope.region());
+                auto parsed = GenomicRegion::parse(graphScope.region().toStdString());
                 if (!parsed)
-                    return textError("Invalid genomic region", parsed.error());
+                    return textError("Invalid genomic region", bandage::toString(parsed.takeError()));
                 const GenomicRegion &reg = *parsed;
 
                 // If a GBZ dynamic window slice just populated this AssemblyGraph, draw the whole sliced window.
@@ -201,7 +201,8 @@ namespace graph {
                 std::unordered_set<OrientedNode> seen;
                 std::vector<OrientedNode> startingNodes;
 
-                auto endsWith = [](const std::string &str, const std::string &suffix) {
+                // TODO: Replace with std::string_view::ends_with in C++20.
+                auto ends_with = [](std::string_view str, std::string_view suffix) {
                     return str.size() >= suffix.size() &&
                            str.compare(str.size() - suffix.size(), suffix.size(), suffix) == 0;
                 };
@@ -237,10 +238,11 @@ namespace graph {
                 if (startingNodes.empty()) {
                     std::string target = reg.targetName();
                     std::string suffix = "#" + reg.contig;
+                    std::string key;
                     for (auto it = graph.m_deBruijnGraphPaths.begin(); it != graph.m_deBruijnGraphPaths.end(); ++it) {
-                        const std::string &key = it.key();
+                        it.key(key);
                         bool match = (key == target) || (key == reg.contig) ||
-                                     (reg.sample.empty() && endsWith(key, suffix));
+                                     (reg.sample.empty() && ends_with(key, suffix));
                         if (!match)
                             continue;
                         int pLen = it->getLength();

@@ -17,13 +17,12 @@
 
 #pragma once
 
-#include "io/gbz_result.h"
-
-#include <QString>
+#include "program/llvm.h"
 
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace graph {
 
@@ -34,8 +33,8 @@ struct GenomicRegion {
     uint64_t start = 0; // 0-based inclusive
     uint64_t end = 0;   // 0-based exclusive
 
-    static io::Result<GenomicRegion> parse(const std::string &spec);
-    static io::Result<GenomicRegion> parse(const QString &spec);
+    static bandage::Expected<GenomicRegion> parse(std::string_view spec);
+    static bandage::Expected<uint64_t> parseCoordinate(std::string_view spec);
 
     [[nodiscard]] std::string toString() const;
     [[nodiscard]] std::string targetName() const;

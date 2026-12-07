@@ -17,7 +17,7 @@
 
 #pragma once
 
-#include "io/gbz_result.h"
+#include "program/llvm.h"
 
 #include <QString>
 
@@ -94,7 +94,7 @@ public:
     GbzSession(GbzSession &&other) noexcept;
     GbzSession &operator=(GbzSession &&other) noexcept;
 
-    static Result<std::shared_ptr<GbzSession>> open(const QString &fileName);
+    static bandage::Expected<std::shared_ptr<GbzSession>> open(const QString &fileName);
 
     static bool isGbzOrDbFile(const QString &fileName);
     static bool isGbzMagicFile(const QString &fileName);
@@ -105,9 +105,9 @@ public:
     [[nodiscard]] uint64_t totalNodes() const;
     [[nodiscard]] uint64_t totalPaths() const;
 
-    Result<std::vector<GbzPathInfo>> listPaths() const;
+    bandage::Expected<std::vector<GbzPathInfo>> listPaths() const;
 
-    Result<GbzSubgraph> extractRegion(
+    bandage::Expected<GbzSubgraph> extractRegion(
         const std::string &sample,
         std::optional<uint32_t> haplotype,
         const std::string &contig,
@@ -117,20 +117,20 @@ public:
         GbzSnarlMode snarlMode = GbzSnarlMode::None,
         uint64_t maxNodes = 500000) const;
 
-    Result<GbzSubgraph> extractNodes(
+    bandage::Expected<GbzSubgraph> extractNodes(
         const std::vector<uint64_t> &nodeIds,
         uint32_t contextBp = 1000,
         GbzSnarlMode snarlMode = GbzSnarlMode::None,
         uint64_t maxNodes = 500000) const;
 
-    Result<GbzSubgraph> extractEntire(uint64_t maxNodes = 200000) const;
+    bandage::Expected<GbzSubgraph> extractEntire(uint64_t maxNodes = 200000) const;
 
-    static Result<void> createDbFromGbz(
+    static bandage::Error createDbFromGbz(
         const QString &gbzPath,
         const QString &outDbPath,
         const std::string &referenceSamplesSpaceSep = {});
 
-    static Result<void> writeSyntheticTestGbz(
+    static bandage::Error writeSyntheticTestGbz(
         const QString &outGbzPath,
         bool pggbHaplotypeOnly = false);
 
