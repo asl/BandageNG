@@ -4144,41 +4144,61 @@ void BandageTests::edgeCompareAndSortedEdgesOrder() {
 
 void BandageTests::genomicRegionParserAndGfaWalks()
 {
-    auto r1 = graph::GenomicRegion::parse(std::string("GRCh38#0#chr1:100,000-200,000"));
-    QVERIFY(r1.has_value());
-    QCOMPARE(QString::fromStdString(r1->sample), QString("GRCh38"));
-    QVERIFY(r1->haplotype.has_value());
-    QCOMPARE(*r1->haplotype, 0u);
-    QCOMPARE(QString::fromStdString(r1->contig), QString("chr1"));
-    QCOMPARE(r1->start, uint64_t(100000));
-    QCOMPARE(r1->end, uint64_t(200000));
+    REQUIRE_OK(r1, graph::GenomicRegion::parse("GRCh38#0#chr1:100,000-200,000"));
+    QCOMPARE(QString::fromStdString(r1.sample), QString("GRCh38"));
+    QVERIFY(r1.haplotype.has_value());
+    QCOMPARE(*r1.haplotype, 0u);
+    QCOMPARE(QString::fromStdString(r1.contig), QString("chr1"));
+    QCOMPARE(r1.start, uint64_t(100000));
+    QCOMPARE(r1.end, uint64_t(200000));
 
-    auto r2 = graph::GenomicRegion::parse(std::string("chr1:85.4M..85.5M"));
-    QVERIFY(r2.has_value());
-    QVERIFY(r2->sample.empty());
-    QVERIFY(!r2->haplotype.has_value());
-    QCOMPARE(QString::fromStdString(r2->contig), QString("chr1"));
-    QCOMPARE(r2->start, uint64_t(85400000));
-    QCOMPARE(r2->end, uint64_t(85500000));
+    REQUIRE_OK(r2, graph::GenomicRegion::parse("chr1:85.4M..85.5M"));
+    QVERIFY(r2.sample.empty());
+    QVERIFY(!r2.haplotype.has_value());
+    QCOMPARE(QString::fromStdString(r2.contig), QString("chr1"));
+    QCOMPARE(r2.start, uint64_t(85400000));
+    QCOMPARE(r2.end, uint64_t(85500000));
 
-    auto r3 = graph::GenomicRegion::parse(std::string("LineB#1#chr2:500k+-50k"));
-    QVERIFY(r3.has_value());
-    QCOMPARE(QString::fromStdString(r3->sample), QString("LineB"));
-    QVERIFY(r3->haplotype.has_value());
-    QCOMPARE(*r3->haplotype, 1u);
-    QCOMPARE(QString::fromStdString(r3->contig), QString("chr2"));
-    QCOMPARE(r3->start, uint64_t(450000));
-    QCOMPARE(r3->end, uint64_t(550000));
+    REQUIRE_OK(r3, graph::GenomicRegion::parse("LineB#1#chr2:500k+-50k"));
+    QCOMPARE(QString::fromStdString(r3.sample), QString("LineB"));
+    QVERIFY(r3.haplotype.has_value());
+    QCOMPARE(*r3.haplotype, 1u);
+    QCOMPARE(QString::fromStdString(r3.contig), QString("chr2"));
+    QCOMPARE(r3.start, uint64_t(450000));
+    QCOMPARE(r3.end, uint64_t(550000));
 
-    auto r4 = graph::GenomicRegion::parse(std::string("chr3:10k+100k"));
-    QVERIFY(r4.has_value());
-    QCOMPARE(r4->start, uint64_t(10000));
-    QCOMPARE(r4->end, uint64_t(110000));
+    REQUIRE_OK(r4, graph::GenomicRegion::parse("chr3:10k+100k"));
+    QCOMPARE(r4.start, uint64_t(10000));
+    QCOMPARE(r4.end, uint64_t(110000));
 
-    QVERIFY(!graph::GenomicRegion::parse(std::string("chr1")).has_value());
-    QVERIFY(!graph::GenomicRegion::parse(std::string("chr1:200-100")).has_value());
-    QVERIFY(!graph::GenomicRegion::parse(std::string("chr1:-5-10")).has_value());
-    QVERIFY(!graph::GenomicRegion::parse(std::string("chr1:abc-def")).has_value());
+    REQUIRE_OK(c1, graph::GenomicRegion::parseCoordinate("85.4M"));
+    QCOMPARE(c1, uint64_t(85400000));
+    REQUIRE_OK(c2, graph::GenomicRegion::parseCoordinate("100,000"));
+    QCOMPARE(c2, uint64_t(100000));
+    REQUIRE_OK(c3, graph::GenomicRegion::parseCoordinate("50kb"));
+    QCOMPARE(c3, uint64_t(50000));
+    REQUIRE_OK(c4, graph::GenomicRegion::parseCoordinate("1,250BP"));
+    QCOMPARE(c4, uint64_t(1250));
+
+    auto expectRegionError = [](std::string_view spec) {
+        auto res = graph::GenomicRegion::parse(spec);
+        QVERIFY(!res);
+        bandage::consumeError(res.takeError());
+    };
+    expectRegionError("");
+    expectRegionError("chr1");
+    expectRegionError("chr1:200-100");
+    expectRegionError("chr1:-5-10");
+    expectRegionError("chr1:abc-def");
+    expectRegionError("Sample#abc#chr1:10-20");
+
+    auto expectCoordError = [](std::string_view spec) {
+        auto res = graph::GenomicRegion::parseCoordinate(spec);
+        QVERIFY(!res);
+        bandage::consumeError(res.takeError());
+    };
+    expectCoordError("");
+    expectCoordError("abc");
 
     const QString gfaPath = tempFile("frag_walks.gfa");
     {
@@ -4192,45 +4212,50 @@ void BandageTests::genomicRegionParserAndGfaWalks()
            << "L\t1\t+\t2\t+\t0M\n"
            << "L\t2\t+\t3\t+\t0M\n"
            << "W\tSampleA\t0\tchr1\t0\t50\t>1\n"
-           << "W\tSampleA\t0\tchr1\t100\t150\t>3\n";
+           << "W\tSampleA\t0\tchr1\t100\t150\t>3\n"
+           << "W\tSampleA\t0\tchr1\t100\t150\t>2\n"
+           << "W\tSampleA\t0\tchr1\t100\t150\t>1\n";
     }
 
     AssemblyGraph g;
     REQUIRE_OK(loadFrag, g.loadGraphFromFile(gfaPath));
     Q_UNUSED(loadFrag);
-    QCOMPARE(g.m_deBruijnGraphWalks.size(), size_t(2));
+    QCOMPARE(g.m_deBruijnGraphWalks.size(), size_t(4));
+    QVERIFY(g.m_deBruijnGraphWalks.find("SampleA#0#chr1") != g.m_deBruijnGraphWalks.end());
+    QVERIFY(g.m_deBruijnGraphWalks.find("SampleA#0#chr1:100-150") != g.m_deBruijnGraphWalks.end());
+    QVERIFY(g.m_deBruijnGraphWalks.find("SampleA#0#chr1:100-150#2") != g.m_deBruijnGraphWalks.end());
+    QVERIFY(g.m_deBruijnGraphWalks.find("SampleA#0#chr1:100-150#3") != g.m_deBruijnGraphWalks.end());
+    QVERIFY(g.findWalk("SampleA#0#chr1") != nullptr);
+    QVERIFY(g.findWalk("SampleA#chr1") != nullptr);
+    QVERIFY(g.findWalk("chr1") != nullptr);
+    QVERIFY(g.findWalk("SampleB#chr1") == nullptr);
 
     REQUIRE_OK(nodes1, graph::getStartingNodes(g, graph::Scope::aroundRegion("SampleA#0#chr1:10-40")));
     QCOMPARE(nodes1.size(), size_t(1));
     QCOMPARE(nodes1[0].getName(), std::string("1+"));
 
     REQUIRE_OK(nodes2, graph::getStartingNodes(g, graph::Scope::aroundRegion("SampleA#0#chr1:110-140")));
-    QCOMPARE(nodes2.size(), size_t(1));
-    QCOMPARE(nodes2[0].getName(), std::string("3+"));
+    QCOMPARE(nodes2.size(), size_t(3));
 }
 
 #ifdef BANDAGE_ENABLE_GBZ
 void BandageTests::gbzSessionAndDynamicSlicing()
 {
-    auto cactusRes = io::GbzSession::open(testFile("test_qtl_cactus.gbz"));
-    QVERIFY2(cactusRes.has_value(), cactusRes ? "" : cactusRes.error().c_str());
-    auto cactusPaths = (*cactusRes)->listPaths();
-    QVERIFY2(cactusPaths.has_value(), cactusPaths ? "" : cactusPaths.error().c_str());
-    QCOMPARE(cactusPaths->size(), size_t(4));
+    REQUIRE_OK(cactusSession, io::GbzSession::open(testFile("test_qtl_cactus.gbz")));
+    REQUIRE_OK(cactusPaths, cactusSession->listPaths());
+    QCOMPARE(cactusPaths.size(), size_t(4));
     bool sawRefGrch38 = false;
-    for (const auto &p : *cactusPaths) {
+    for (const auto &p : cactusPaths) {
         if (p.sample == "GRCh38" && p.contig == "chr1" && p.isIndexed == 2 && p.lengthBp == 200000)
             sawRefGrch38 = true;
     }
     QVERIFY(sawRefGrch38);
 
-    auto pggbRes = io::GbzSession::open(testFile("test_qtl_pggb.gbz"));
-    QVERIFY2(pggbRes.has_value(), pggbRes ? "" : pggbRes.error().c_str());
-    auto pggbPaths = (*pggbRes)->listPaths();
-    QVERIFY2(pggbPaths.has_value(), pggbPaths ? "" : pggbPaths.error().c_str());
-    QCOMPARE(pggbPaths->size(), size_t(4));
+    REQUIRE_OK(pggbSession, io::GbzSession::open(testFile("test_qtl_pggb.gbz")));
+    REQUIRE_OK(pggbPaths, pggbSession->listPaths());
+    QCOMPARE(pggbPaths.size(), size_t(4));
     bool sawLineA = false;
-    for (const auto &p : *pggbPaths) {
+    for (const auto &p : pggbPaths) {
         if (p.sample == "LineA" && p.contig == "chr1" && p.isIndexed >= 1 && p.lengthBp == 200000)
             sawLineA = true;
     }
@@ -4241,23 +4266,20 @@ void BandageTests::gbzSessionAndDynamicSlicing()
     QFile::remove(cactusDb);
     QFile::remove(pggbDb);
 
-    auto cactusDbRes = io::GbzSession::createDbFromGbz(testFile("test_qtl_cactus.gbz"), cactusDb);
-    QVERIFY2(cactusDbRes.has_value(), cactusDbRes ? "" : cactusDbRes.error().c_str());
-    auto pggbDbRes = io::GbzSession::createDbFromGbz(testFile("test_qtl_pggb.gbz"), pggbDb);
-    QVERIFY2(pggbDbRes.has_value(), pggbDbRes ? "" : pggbDbRes.error().c_str());
+    if (auto err = io::GbzSession::createDbFromGbz(testFile("test_qtl_cactus.gbz"), cactusDb))
+        QFAIL(bandage::toString(std::move(err)).c_str());
+    if (auto err = io::GbzSession::createDbFromGbz(testFile("test_qtl_pggb.gbz"), pggbDb))
+        QFAIL(bandage::toString(std::move(err)).c_str());
 
-    auto pggbDbSession = io::GbzSession::open(pggbDb);
-    QVERIFY2(pggbDbSession.has_value(), pggbDbSession ? "" : pggbDbSession.error().c_str());
-    QVERIFY((*pggbDbSession)->isSqliteDb());
+    REQUIRE_OK(pggbDbSession, io::GbzSession::open(pggbDb));
+    QVERIFY(pggbDbSession->isSqliteDb());
 
-    auto directSlice = (*pggbRes)->extractRegion("LineA", 0, "chr1", 95000, 105000, 0, io::GbzSnarlMode::Overlapping);
-    auto dbSlice = (*pggbDbSession)->extractRegion("LineA", 0, "chr1", 95000, 105000, 0, io::GbzSnarlMode::Overlapping);
-    QVERIFY2(directSlice.has_value(), directSlice ? "" : directSlice.error().c_str());
-    QVERIFY2(dbSlice.has_value(), dbSlice ? "" : dbSlice.error().c_str());
-    QCOMPARE(directSlice->nodes.size(), size_t(5));
-    QCOMPARE(directSlice->edges.size(), size_t(6));
-    QCOMPARE(dbSlice->nodes.size(), directSlice->nodes.size());
-    QCOMPARE(dbSlice->edges.size(), directSlice->edges.size());
+    REQUIRE_OK(directSlice, pggbSession->extractRegion("LineA", 0, "chr1", 95000, 105000, 0, io::GbzSnarlMode::Overlapping));
+    REQUIRE_OK(dbSlice, pggbDbSession->extractRegion("LineA", 0, "chr1", 95000, 105000, 0, io::GbzSnarlMode::Overlapping));
+    QCOMPARE(directSlice.nodes.size(), size_t(5));
+    QCOMPARE(directSlice.edges.size(), size_t(6));
+    QCOMPARE(dbSlice.nodes.size(), directSlice.nodes.size());
+    QCOMPARE(dbSlice.edges.size(), directSlice.edges.size());
 
     const int savedMaxDirect = g_settings->maxDirectGbzNodes;
     g_settings->maxDirectGbzNodes = 2;
@@ -4271,9 +4293,8 @@ void BandageTests::gbzSessionAndDynamicSlicing()
     QVERIFY(!g.isGbzWindowActive());
     QVERIFY(g.m_deBruijnGraphNodes.empty());
 
-    auto reg1 = graph::GenomicRegion::parse(QString("LineA#0#chr1:15000-25000"));
-    QVERIFY(reg1.has_value());
-    if (auto sliceErr = g.sliceGbzRegion(*reg1, 0, static_cast<int>(io::GbzSnarlMode::Overlapping), 500000))
+    REQUIRE_OK(reg1, graph::GenomicRegion::parse("LineA#0#chr1:15000-25000"));
+    if (auto sliceErr = g.sliceGbzRegion(reg1, 0, static_cast<int>(io::GbzSnarlMode::Overlapping), 500000))
         QFAIL(bandage::toString(std::move(sliceErr)).c_str());
     QVERIFY(g.hasGbzSession());
     QVERIFY(g.isGbzWindowActive());
@@ -4282,9 +4303,8 @@ void BandageTests::gbzSessionAndDynamicSlicing()
     QVERIFY(g.m_deBruijnGraphNodes.find("3+") != g.m_deBruijnGraphNodes.end());
     QVERIFY(g.m_deBruijnGraphNodes.find("9+") == g.m_deBruijnGraphNodes.end());
 
-    auto reg3 = graph::GenomicRegion::parse(QString("LineA#0#chr1:175000-185000"));
-    QVERIFY(reg3.has_value());
-    if (auto sliceErr = g.sliceGbzRegion(*reg3, 0, static_cast<int>(io::GbzSnarlMode::Overlapping), 500000))
+    REQUIRE_OK(reg3, graph::GenomicRegion::parse("LineA#0#chr1:175000-185000"));
+    if (auto sliceErr = g.sliceGbzRegion(reg3, 0, static_cast<int>(io::GbzSnarlMode::Overlapping), 500000))
         QFAIL(bandage::toString(std::move(sliceErr)).c_str());
     QVERIFY(g.hasGbzSession());
     QVERIFY(g.isGbzWindowActive());
@@ -4357,9 +4377,8 @@ void BandageTests::qtlBrowserDialogWorkflow()
     const int emittedSnarl = args.at(2).toInt();
     QCOMPARE(emittedSpec, QString("LineA#0#chr1:50000-150000"));
 
-    auto parsed = graph::GenomicRegion::parse(emittedSpec);
-    QVERIFY(parsed.has_value());
-    if (auto sliceErr = g_assemblyGraph->sliceGbzRegion(*parsed, static_cast<uint32_t>(emittedCtx),
+    REQUIRE_OK(parsed, graph::GenomicRegion::parse(emittedSpec.toStdString()));
+    if (auto sliceErr = g_assemblyGraph->sliceGbzRegion(parsed, static_cast<uint32_t>(emittedCtx),
                                                         emittedSnarl, 500000)) {
         QFAIL(bandage::toString(std::move(sliceErr)).c_str());
     }
@@ -4376,9 +4395,8 @@ void BandageTests::qtlBrowserDialogWorkflow()
     dlg.plotButton()->click();
     QCOMPARE(plotSpy.count(), 1);
     const QString secondSpec = plotSpy.takeFirst().at(0).toString();
-    auto parsed2 = graph::GenomicRegion::parse(secondSpec);
-    QVERIFY(parsed2.has_value());
-    if (auto sliceErr = g_assemblyGraph->sliceGbzRegion(*parsed2, 0, 2, 500000))
+    REQUIRE_OK(parsed2, graph::GenomicRegion::parse(secondSpec.toStdString()));
+    if (auto sliceErr = g_assemblyGraph->sliceGbzRegion(parsed2, 0, 2, 500000))
         QFAIL(bandage::toString(std::move(sliceErr)).c_str());
     QCOMPARE(g_assemblyGraph->m_nodeCount, 4);
 }

@@ -712,35 +712,11 @@ namespace io {
             uint64_t seqStart = record.SeqStart ? *record.SeqStart : 0;
             uint64_t seqEnd = record.SeqEnd ? *record.SeqEnd : (seqStart + len);
 
-            std::string walkKey = std::string(record.SampleId) + "#"
-                                + std::to_string(record.HapIndex) + "#"
-                                + std::string(record.SeqId);
-            if (graph.m_deBruijnGraphWalks.find(walkKey) != graph.m_deBruijnGraphWalks.end()) {
-                if (record.SeqStart || record.SeqEnd) {
-                    std::string rangedKey = walkKey + ":" + std::to_string(seqStart) + "-" + std::to_string(seqEnd);
-                    if (graph.m_deBruijnGraphWalks.find(rangedKey) == graph.m_deBruijnGraphWalks.end()) {
-                        walkKey = std::move(rangedKey);
-                    } else {
-                        int suffix = 2;
-                        while (graph.m_deBruijnGraphWalks.find(rangedKey + "#" + std::to_string(suffix)) != graph.m_deBruijnGraphWalks.end())
-                            ++suffix;
-                        walkKey = rangedKey + "#" + std::to_string(suffix);
-                    }
-                } else {
-                    int suffix = 2;
-                    while (graph.m_deBruijnGraphWalks.find(walkKey + "#" + std::to_string(suffix)) != graph.m_deBruijnGraphWalks.end())
-                        ++suffix;
-                    walkKey = walkKey + "#" + std::to_string(suffix);
-                }
-            }
-
-            graph.m_deBruijnGraphWalks.emplace(std::move(walkKey),
-                                               Walk{std::string(record.SampleId),
-                                                   seqStart, seqEnd, record.HapIndex,
-                                                   std::move(p),
-                                                   std::string(record.SeqId),
-                                                   record.SeqStart.has_value(),
-                                                   record.SeqEnd.has_value()});
+            graph.addWalk(Walk{std::string(record.SampleId),
+                               seqStart, seqEnd, record.HapIndex,
+                               std::move(p),
+                               std::string(record.SeqId)},
+                          record.SeqStart.has_value() || record.SeqEnd.has_value());
 
             return bandage::Error::success();
         }
@@ -1534,16 +1510,16 @@ namespace io {
             graph.m_filename = fileName_;
             auto sessionRes = io::GbzSession::open(fileName_);
             if (!sessionRes)
-                return bandage::createStringError(sessionRes.error());
+                return sessionRes.takeError();
 
             std::shared_ptr<io::GbzSession> session = std::move(*sessionRes);
             graph.setGbzSession(session);
 
             if (g_settings->graphScope == AROUND_REGION &&
                 !g_settings->startingRegion.trimmed().isEmpty()) {
-                auto regionRes = graph::GenomicRegion::parse(g_settings->startingRegion);
+                auto regionRes = graph::GenomicRegion::parse(g_settings->startingRegion.toStdString());
                 if (!regionRes)
-                    return bandage::createStringError(regionRes.error());
+                    return regionRes.takeError();
 
                 return graph.sliceGbzRegion(*regionRes,
                                             uint32_t(g_settings->regionContextBp.val),
@@ -1556,7 +1532,7 @@ namespace io {
                 session->totalNodes() <= uint64_t(g_settings->maxDirectGbzNodes)) {
                 auto subRes = session->extractEntire(uint64_t(g_settings->maxDirectGbzNodes));
                 if (!subRes)
-                    return bandage::createStringError(subRes.error());
+                    return subRes.takeError();
 
                 return graph.populateFromGbzSubgraph(*subRes, /*isWindowSlice=*/false);
             }

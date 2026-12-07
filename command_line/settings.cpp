@@ -306,8 +306,8 @@ static CLI::App *addGraphScopeSettings(CLI::App &app) {
                 if (g_settings->startingRegion.trimmed().isEmpty())
                     throw CLI::ValidationError("Bandage-NG error",
                                                "A genomic region must be given with the --region option\nwhen the aroundregion scope is used.");
-                if (auto parsed = graph::GenomicRegion::parse(g_settings->startingRegion); !parsed)
-                    throw CLI::ValidationError("Bandage-NG error", parsed.error());
+                if (auto parsed = graph::GenomicRegion::parse(g_settings->startingRegion.toStdString()); !parsed)
+                    throw CLI::ValidationError("Bandage-NG error", bandage::toString(parsed.takeError()));
                 break;
         }
 

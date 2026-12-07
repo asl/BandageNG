@@ -1211,10 +1211,10 @@ void MainWindow::drawGraph() {
     }
 
     if (g_settings->graphScope == AROUND_REGION && g_assemblyGraph->hasGbzSession()) {
-        auto regionRes = graph::GenomicRegion::parse(g_settings->startingRegion);
+        auto regionRes = graph::GenomicRegion::parse(g_settings->startingRegion.toStdString());
         if (!regionRes) {
             QMessageBox::information(this, "Invalid genomic region",
-                                     QString::fromStdString(regionRes.error()));
+                                     QString::fromStdString(bandage::toString(regionRes.takeError())));
             return;
         }
         resetScene();
@@ -1243,7 +1243,7 @@ void MainWindow::drawGraph() {
             auto entireRes = session->extractEntire(static_cast<uint64_t>(g_settings->maxDirectGbzNodes));
             if (!entireRes) {
                 QMessageBox::information(this, "Error reloading GBZ graph",
-                                         QString::fromStdString(entireRes.error()));
+                                         QString::fromStdString(bandage::toString(entireRes.takeError())));
                 return;
             }
             if (auto popErr = g_assemblyGraph->populateFromGbzSubgraph(*entireRes, false)) {

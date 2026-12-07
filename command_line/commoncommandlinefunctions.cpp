@@ -241,7 +241,10 @@ bool checkUnslicedGbzError(const AssemblyGraph &graph, QTextStream &err)
         << session->totalNodes() << " total nodes). Pass --region <sample#hap#contig:start-end>"
         << " (or run 'BandageNG index-gbz --list-paths " << graph.m_filename << "')."
         << Qt::endl;
-    if (auto pathsRes = session->listPaths(); pathsRes && !pathsRes->empty()) {
+    auto pathsRes = session->listPaths();
+    if (!pathsRes) {
+        bandage::consumeError(pathsRes.takeError());
+    } else if (!pathsRes->empty()) {
         err << "Example queryable paths:" << Qt::endl;
         size_t shown = 0;
         for (const auto &p : *pathsRes) {
