@@ -20,6 +20,9 @@
 
 #include "graph/assemblygraph.h"
 #include "graph/io.h"
+#ifdef BANDAGE_ENABLE_GBZ
+#include "io/gbz_session.h"
+#endif
 #include "program/error.h"
 #include "program/globals.h"
 #include "program/llvm.h"
@@ -48,6 +51,8 @@ bool loadAssemblyGraph(const QString &filename, QTextStream &err) {
             << QString::fromStdString(bandage::toString(loaded.takeError())) << Qt::endl;
         return false;
     }
+    if (checkUnslicedGbzError(*g_assemblyGraph, err))
+        return false;
     if (loaded->complexOverlaps)
         err << "Bandage-NG warning: " << io::complexOverlapWarning() << Qt::endl;
     return true;
@@ -206,6 +211,8 @@ bool isCommand(const QString& text)
     return text.startsWith("load   ") ||
             text.startsWith("info   ") ||
             text.startsWith("image   ") ||
+            text.startsWith("index-gbz   ") ||
+            text.startsWith("layout   ") ||
             text.startsWith("querypaths   ") ||
             text.startsWith("reduce   ");
 }
@@ -220,4 +227,37 @@ void getOnlineHelpMessage(QStringList *text)
 {
     *text << "Online Bandage help: https://github.com/asl/BandageNG/wiki";
     *text << "";
+}
+
+bool checkUnslicedGbzError(const AssemblyGraph &graph, QTextStream &err)
+{
+    if (!graph.hasGbzSession() || !graph.m_deBruijnGraphNodes.empty())
+        return false;
+
+#ifdef BANDAGE_ENABLE_GBZ
+    const auto session = graph.gbzSession();
+    err << "Bandage-NG error: " << graph.m_filename
+        << " is opened in dynamic window mode ("
+        << session->totalNodes() << " total nodes). Pass --region <sample#hap#contig:start-end>"
+        << " (or run 'BandageNG index-gbz --list-paths " << graph.m_filename << "')."
+        << Qt::endl;
+    auto pathsRes = session->listPaths();
+    if (!pathsRes) {
+        bandage::consumeError(pathsRes.takeError());
+    } else if (!pathsRes->empty()) {
+        err << "Example queryable paths:" << Qt::endl;
+        size_t shown = 0;
+        for (const auto &p : *pathsRes) {
+            if (p.isIndexed == 0)
+                continue;
+            err << "  " << QString::fromStdString(p.panSnPrefix())
+                << " (" << p.lengthBp << " bp)" << Qt::endl;
+            if (++shown >= 10)
+                break;
+        }
+    }
+#else
+    err << "Bandage-NG error: dynamic GBZ slicing requires GBZ support and --region." << Qt::endl;
+#endif
+    return true;
 }

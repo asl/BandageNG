@@ -32,8 +32,14 @@
 #include "ui/dialogs/graphinfodialog.h"
 #include "ui/dialogs/pathlistdialog.h"
 #include "ui/dialogs/walklistdialog.h"
+#include "ui/dialogs/qtlbrowserdialog.h"
+#include "ui/widgets/infotextwidget.h"
 
 #include "graph/assemblygraph.h"
+#include "graph/genomicregion.h"
+#ifdef BANDAGE_ENABLE_GBZ
+#include "io/gbz_session.h"
+#endif
 #include "graph/debruijnnode.h"
 #include "graph/nodedisplayname.h"
 #include "graph/debruijnedge.h"
@@ -55,8 +61,12 @@
 #include "program/memory.h"
 #include "program/settings.h"
 
+#include <QAction>
 #include <QFileDialog>
+#include <QLabel>
 #include <QLatin1String>
+#include <QPushButton>
+#include <QSpinBox>
 #include <QTextStream>
 #include <QClipboard>
 #include <QTransform>
@@ -129,6 +139,33 @@ MainWindow::MainWindow(QString fileToLoadOnStartup, bool drawGraphAfterLoad) :
     //so fix them at a smaller height.
     ui->selectedNodesTextEdit->setFixedHeight(ui->selectedNodesTextEdit->sizeHint().height() / 2.5);
     ui->selectedEdgesTextEdit->setFixedHeight(ui->selectedEdgesTextEdit->sizeHint().height() / 2.5);
+
+    m_qtlExplorerAction = new QAction("Genomic window / QTL explorer...", this);
+    connect(m_qtlExplorerAction, &QAction::triggered, this, &MainWindow::openQtlBrowserDialog);
+    ui->menuTools->addSeparator();
+    ui->menuTools->addAction(m_qtlExplorerAction);
+
+    // Programmatic widgets for Around genomic region scope (index 7)
+    m_regionInfoText = new InfoTextWidget(this);
+    m_regionInfoText->setToolTip("<html>Enter a genomic coordinate interval or centered window, e.g. "
+                                 "<code>Sample#0#chr1:100000-200000</code>, <code>chr1:85.4M+-50k</code>, "
+                                 "or <code>chr1:1000000+100k</code>.</html>");
+    m_regionLabel = new QLabel("Region:", this);
+    m_regionLineEdit = new QLineEdit(this);
+    m_regionLineEdit->setPlaceholderText("e.g. Sample#0#chr1:100000-200000");
+
+    m_regionContextInfoText = new InfoTextWidget(this);
+    m_regionContextInfoText->setToolTip("<html>Flanking sequence distance (bp) fetched around the sliced "
+                                        "GBZ genomic window to display local graph context.</html>");
+    m_regionContextLabel = new QLabel("Context (bp):", this);
+    m_regionContextSpinBox = new QSpinBox(this);
+    m_regionContextSpinBox->setRange(0, 1000000);
+    m_regionContextSpinBox->setSingleStep(500);
+    m_regionContextSpinBox->setValue(g_settings->regionContextBp.val);
+
+    m_qtlExplorerButton = new QPushButton("QTL / Window Explorer...", this);
+    connect(m_qtlExplorerButton, &QPushButton::clicked, this, &MainWindow::openQtlBrowserDialog);
+    connect(m_regionLineEdit, &QLineEdit::returnPressed, this, &MainWindow::drawGraph);
 
     setUiState(NO_GRAPH_LOADED);
 
@@ -292,6 +329,9 @@ void MainWindow::cleanUp() {
         m_graphSearchDialog = nullptr;
     }
 
+    if (m_qtlBrowserDialog)
+        m_qtlBrowserDialog->close();
+
     g_assemblyGraph->cleanUp();
     setWindowTitle("Bandage-NG");
 
@@ -356,6 +396,7 @@ void MainWindow::loadGraph(QString fullFileName) {
         fullFileName =
                 QFileDialog::getOpenFileName(this, "Load graph", g_memory->rememberedPath,
                                              "Any supported graph (*);;"
+                                             "GBZ / GBZ-base (*.gbz *.gbz.db *.gbz-base *.db);;"
                                              "GFA (*.gfa);;"
                                              "Logan contigs (*.contigs.zst);;"
                                              "Logan unitigs (*.unitigs.zst);;"
@@ -431,6 +472,23 @@ void MainWindow::loadGraph(QString fullFileName) {
                 setupPathSelectionLineEdit(ui->pathSelectionLineEdit2);
                 setupWalkSelectionLineEdit(ui->walkSelectionLineEdit);
                 setupWalkSelectionLineEdit(ui->walkSelectionLineEdit2);
+
+                if (m_qtlBrowserDialog)
+                    m_qtlBrowserDialog->refresh();
+
+                if (g_assemblyGraph->hasGbzSession() && g_assemblyGraph->m_deBruijnGraphNodes.empty()) {
+                    ui->graphScopeComboBox->setCurrentIndex(int(AROUND_REGION));
+#ifdef BANDAGE_ENABLE_GBZ
+                    if (g_assemblyGraph->gbzSession()) {
+                        statusBar()->showMessage(
+                            QString("Dynamic GBZ window mode ready (%1 total nodes): choose a region or load a QTL table.")
+                                .arg(formatIntForDisplay(static_cast<long long>(g_assemblyGraph->gbzSession()->totalNodes()))),
+                            10000);
+                    }
+#endif
+                    if (isVisible())
+                        openQtlBrowserDialog();
+                }
     });
     connect(watcher, SIGNAL(finished()), progress, SLOT(deleteLater()));
     connect(watcher, SIGNAL(finished()), watcher, SLOT(deleteLater()));
@@ -770,6 +828,7 @@ void MainWindow::graphScopeChanged()
         setDepthRangeWidgetVisibility(false);
         setPathSelectionWidgetVisibility(false);
         setWalkSelectionWidgetVisibility(false);
+        setRegionWidgetVisibility(false);
 
         ui->graphDrawingGridLayout->addWidget(ui->nodeStyleInfoText, 1, 0, 1, 1);
         ui->graphDrawingGridLayout->addWidget(ui->nodeStyleLabel, 1, 1, 1, 1);
@@ -787,6 +846,7 @@ void MainWindow::graphScopeChanged()
         setDepthRangeWidgetVisibility(false);
         setPathSelectionWidgetVisibility(false);
         setWalkSelectionWidgetVisibility(false);
+        setRegionWidgetVisibility(false);
 
         ui->nodeDistanceInfoText->setToolTip("<html>Nodes will be drawn if they are specified in the above list or are "
                                               "within this many steps of those nodes.<br><br>"
@@ -824,6 +884,7 @@ void MainWindow::graphScopeChanged()
         setDepthRangeWidgetVisibility(false);
         setPathSelectionWidgetVisibility(true);
         setWalkSelectionWidgetVisibility(false);
+        setRegionWidgetVisibility(false);
 
         ui->nodeDistanceInfoText->setToolTip("<html>Path nodes will be drawn if they are specified in the above list or are "
                                               "within this many steps of those nodes.<br><br>"
@@ -854,6 +915,7 @@ void MainWindow::graphScopeChanged()
         setDepthRangeWidgetVisibility(false);
         setPathSelectionWidgetVisibility(false);
         setWalkSelectionWidgetVisibility(true);
+        setRegionWidgetVisibility(false);
 
         ui->nodeDistanceInfoText->setToolTip("<html>Walk nodes will be drawn if they are specified in the above list or are "
                                               "within this many steps of those nodes.<br><br>"
@@ -884,6 +946,7 @@ void MainWindow::graphScopeChanged()
         setDepthRangeWidgetVisibility(false);
         setPathSelectionWidgetVisibility(false);
         setWalkSelectionWidgetVisibility(false);
+        setRegionWidgetVisibility(false);
 
         ui->nodeDistanceInfoText->setToolTip("<html>Nodes will be drawn if they contain a query hit or are within this "
                                               "many steps of nodes with a query hit.<br><br>"
@@ -910,6 +973,7 @@ void MainWindow::graphScopeChanged()
         setDepthRangeWidgetVisibility(true);
         setPathSelectionWidgetVisibility(false);
         setWalkSelectionWidgetVisibility(false);
+        setRegionWidgetVisibility(false);
 
         ui->graphDrawingGridLayout->addWidget(ui->minDepthInfoText, 1, 0, 1, 1);
         ui->graphDrawingGridLayout->addWidget(ui->minDepthLabel, 1, 1, 1, 1);
@@ -933,6 +997,7 @@ void MainWindow::graphScopeChanged()
         setDepthRangeWidgetVisibility(false);
         setPathSelectionWidgetVisibility(true);
         setWalkSelectionWidgetVisibility(true);
+        setRegionWidgetVisibility(false);
 
         ui->startingNodesInfoText->setToolTip("<html>Enter a comma-separated list of node names. The connected "
                                               "component(s) containing these nodes will be drawn. Leave blank if you "
@@ -967,6 +1032,31 @@ void MainWindow::graphScopeChanged()
         ui->graphDrawingGridLayout->addWidget(ui->nodeStyleWidget, 5, 2, 1, 1);
         ui->graphDrawingGridLayout->addWidget(ui->drawGraphInfoText, 6, 0, 1, 1);
         ui->graphDrawingGridLayout->addWidget(ui->drawGraphButton, 6, 1, 1, 2);
+
+        break;
+
+    case 7:
+        g_settings->graphScope = AROUND_REGION;
+
+        setStartingNodesWidgetVisibility(false);
+        setNodeDistanceWidgetVisibility(false);
+        setDepthRangeWidgetVisibility(false);
+        setPathSelectionWidgetVisibility(false);
+        setWalkSelectionWidgetVisibility(false);
+        setRegionWidgetVisibility(true);
+
+        ui->graphDrawingGridLayout->addWidget(m_regionInfoText, 1, 0, 1, 1);
+        ui->graphDrawingGridLayout->addWidget(m_regionLabel, 1, 1, 1, 1);
+        ui->graphDrawingGridLayout->addWidget(m_regionLineEdit, 1, 2, 1, 1);
+        ui->graphDrawingGridLayout->addWidget(m_regionContextInfoText, 2, 0, 1, 1);
+        ui->graphDrawingGridLayout->addWidget(m_regionContextLabel, 2, 1, 1, 1);
+        ui->graphDrawingGridLayout->addWidget(m_regionContextSpinBox, 2, 2, 1, 1);
+        ui->graphDrawingGridLayout->addWidget(m_qtlExplorerButton, 3, 1, 1, 2);
+        ui->graphDrawingGridLayout->addWidget(ui->nodeStyleInfoText, 4, 0, 1, 1);
+        ui->graphDrawingGridLayout->addWidget(ui->nodeStyleLabel, 4, 1, 1, 1);
+        ui->graphDrawingGridLayout->addWidget(ui->nodeStyleWidget, 4, 2, 1, 1);
+        ui->graphDrawingGridLayout->addWidget(ui->drawGraphInfoText, 5, 0, 1, 1);
+        ui->graphDrawingGridLayout->addWidget(ui->drawGraphButton, 5, 1, 1, 2);
 
         break;
     }
@@ -1010,6 +1100,24 @@ void MainWindow::setWalkSelectionWidgetVisibility(bool visible)
     ui->walkSelectionInfoText->setVisible(visible);
     ui->walkSelectionLabel->setVisible(visible);
     ui->walkSelectionLineEdit->setVisible(visible);
+}
+
+void MainWindow::setRegionWidgetVisibility(bool visible)
+{
+    if (m_regionInfoText)
+        m_regionInfoText->setVisible(visible);
+    if (m_regionLabel)
+        m_regionLabel->setVisible(visible);
+    if (m_regionLineEdit)
+        m_regionLineEdit->setVisible(visible);
+    if (m_regionContextInfoText)
+        m_regionContextInfoText->setVisible(visible);
+    if (m_regionContextLabel)
+        m_regionContextLabel->setVisible(visible);
+    if (m_regionContextSpinBox)
+        m_regionContextSpinBox->setVisible(visible);
+    if (m_qtlExplorerButton)
+        m_qtlExplorerButton->setVisible(visible);
 }
 
 void MainWindow::setupPathSelectionLineEdit(QLineEdit *lineEdit) {
@@ -1097,6 +1205,70 @@ void MainWindow::setupWalkSelectionLineEdit(QLineEdit *lineEdit) {
 void MainWindow::drawGraph() {
     g_settings->doubleMode = ui->doubleNodesRadioButton->isChecked();
 
+    if (g_settings->graphScope == AROUND_REGION && m_regionLineEdit && m_regionContextSpinBox) {
+        g_settings->startingRegion = m_regionLineEdit->text().trimmed();
+        g_settings->regionContextBp = m_regionContextSpinBox->value();
+    }
+
+    if (g_settings->graphScope == AROUND_REGION && g_assemblyGraph->hasGbzSession()) {
+        auto regionRes = graph::GenomicRegion::parse(g_settings->startingRegion.toStdString());
+        if (!regionRes) {
+            QMessageBox::information(this, "Invalid genomic region",
+                                     QString::fromStdString(bandage::toString(regionRes.takeError())));
+            return;
+        }
+        resetScene();
+        if (auto sliceErr = g_assemblyGraph->sliceGbzRegion(*regionRes,
+                                                            static_cast<uint32_t>(g_settings->regionContextBp.val),
+                                                            g_settings->regionSnarlMode,
+                                                            static_cast<uint64_t>(g_settings->maxSliceNodes))) {
+            clearGraphDetails();
+            setUiState(GRAPH_LOADED);
+            QMessageBox::information(this, "Error slicing GBZ region",
+                                     QString::fromStdString(bandage::toString(std::move(sliceErr))));
+            return;
+        }
+        g_assemblyGraph->determineGraphInfo();
+        displayGraphDetails();
+        setupPathSelectionLineEdit(ui->pathSelectionLineEdit);
+        setupPathSelectionLineEdit(ui->pathSelectionLineEdit2);
+        setupWalkSelectionLineEdit(ui->walkSelectionLineEdit);
+        setupWalkSelectionLineEdit(ui->walkSelectionLineEdit2);
+    } else if (g_settings->graphScope != AROUND_REGION && g_assemblyGraph->hasGbzSession()) {
+#ifdef BANDAGE_ENABLE_GBZ
+        const auto session = g_assemblyGraph->gbzSession();
+        if (g_assemblyGraph->isGbzWindowActive() && session && !session->isSqliteDb() &&
+            session->totalNodes() <= static_cast<uint64_t>(g_settings->maxDirectGbzNodes)) {
+            resetScene();
+            auto entireRes = session->extractEntire(static_cast<uint64_t>(g_settings->maxDirectGbzNodes));
+            if (!entireRes) {
+                QMessageBox::information(this, "Error reloading GBZ graph",
+                                         QString::fromStdString(bandage::toString(entireRes.takeError())));
+                return;
+            }
+            if (auto popErr = g_assemblyGraph->populateFromGbzSubgraph(*entireRes, false)) {
+                QMessageBox::information(this, "Error reloading GBZ graph",
+                                         QString::fromStdString(bandage::toString(std::move(popErr))));
+                return;
+            }
+            g_assemblyGraph->determineGraphInfo();
+            displayGraphDetails();
+            setupPathSelectionLineEdit(ui->pathSelectionLineEdit);
+            setupPathSelectionLineEdit(ui->pathSelectionLineEdit2);
+            setupWalkSelectionLineEdit(ui->walkSelectionLineEdit);
+            setupWalkSelectionLineEdit(ui->walkSelectionLineEdit2);
+        } else if (g_assemblyGraph->m_deBruijnGraphNodes.empty()) {
+            QMessageBox::information(
+                this,
+                "Dynamic GBZ Window Mode",
+                "This large .gbz / .gbz.db graph is loaded in dynamic window mode.\n"
+                "Choose 'Around genomic region' or use the Genomic Window / QTL Explorer to plot a region.");
+            openQtlBrowserDialog();
+            return;
+        }
+#endif
+    }
+
     auto scope =
             graph::scope(g_settings->graphScope,
                          ui->startingNodesLineEdit->text(),
@@ -1105,7 +1277,8 @@ void MainWindow::drawGraph() {
                          ui->queryComboBox->currentText(),
                          ui->pathSelectionLineEdit->displayText(),
                          ui->nodeDistanceSpinBox->value(),
-                         ui->walkSelectionLineEdit->displayText());
+                         ui->walkSelectionLineEdit->displayText(),
+                         g_settings->startingRegion);
 
     auto startingNodes = graph::getStartingNodes(*g_assemblyGraph, scope);
     if (!startingNodes) {
@@ -1945,13 +2118,13 @@ void MainWindow::selectWalkNodes() {
     std::vector<OrientedNode> nodesToSelect;
 
     QString walkName = ui->walkSelectionLineEdit2->displayText();
-    auto walkIt = g_assemblyGraph->m_deBruijnGraphWalks.find(walkName.toStdString());
-    if (walkIt == g_assemblyGraph->m_deBruijnGraphWalks.end()) {
+    const Walk *walk = g_assemblyGraph->findWalk(walkName.toStdString());
+    if (!walk) {
         QMessageBox::information(this, "Sequence walk not found", "Sequence named \"" + walkName + "\" is not found. Maybe you wanted to select nodes instead?");
         return;
     }
 
-    const auto &p = *walkIt;
+    const auto &p = *walk;
 
     QString posText = ui->walkSelectionPositionLineEdit->text();
     if (posText.isEmpty()) {
@@ -2112,6 +2285,8 @@ void MainWindow::setUiState(UiState uiState)
         ui->actionLoad_paths->setEnabled(false);
         ui->actionLoad_links->setEnabled(false);
         ui->actionExport_layout->setEnabled(false);
+        if (m_qtlExplorerAction)
+            m_qtlExplorerAction->setEnabled(false);
         break;
     case GRAPH_LOADED:
         ui->graphDetailsWidget->setEnabled(true);
@@ -2127,6 +2302,8 @@ void MainWindow::setUiState(UiState uiState)
         ui->actionLoad_paths->setEnabled(true);
         ui->actionLoad_links->setEnabled(true);
         ui->actionExport_layout->setEnabled(false);
+        if (m_qtlExplorerAction)
+            m_qtlExplorerAction->setEnabled(true);
         break;
     case GRAPH_DRAWN:
         ui->graphDetailsWidget->setEnabled(true);
@@ -2143,6 +2320,8 @@ void MainWindow::setUiState(UiState uiState)
         ui->actionLoad_paths->setEnabled(true);
         ui->actionLoad_links->setEnabled(true);
         ui->actionExport_layout->setEnabled(true);
+        if (m_qtlExplorerAction)
+            m_qtlExplorerAction->setEnabled(true);
         break;
     }
 }
@@ -2413,6 +2592,10 @@ void MainWindow::setWidgetsFromSettings()
 
     ui->minDepthSpinBox->setValue(g_settings->minDepthRange);
     ui->maxDepthSpinBox->setValue(g_settings->maxDepthRange);
+    if (m_regionLineEdit)
+        m_regionLineEdit->setText(g_settings->startingRegion);
+    if (m_regionContextSpinBox)
+        m_regionContextSpinBox->setValue(g_settings->regionContextBp.val);
 }
 
 void MainWindow::setGraphScopeComboBox(GraphScope graphScope) {
@@ -2842,4 +3025,39 @@ void MainWindow::showWalkListDialog() {
 
     WalkListDialog walkListDialog(*g_assemblyGraph, selectedNodes, this);
     walkListDialog.exec();
+}
+
+void MainWindow::openQtlBrowserDialog() {
+    if (!m_qtlBrowserDialog) {
+        m_qtlBrowserDialog = new QtlBrowserDialog(*g_assemblyGraph, this);
+        m_qtlBrowserDialog->setAttribute(Qt::WA_DeleteOnClose);
+        connect(m_qtlBrowserDialog, &QtlBrowserDialog::plotRegionRequested,
+                this, &MainWindow::plotGenomicRegion);
+    } else {
+        m_qtlBrowserDialog->refresh();
+    }
+
+    m_qtlBrowserDialog->show();
+    m_qtlBrowserDialog->raise();
+    m_qtlBrowserDialog->activateWindow();
+}
+
+void MainWindow::plotGenomicRegion(const QString &regionSpec, int contextBp, int snarlMode) {
+    if (regionSpec.trimmed().isEmpty())
+        return;
+
+    g_settings->regionContextBp = contextBp;
+    g_settings->regionSnarlMode = snarlMode;
+    g_settings->startingRegion = regionSpec.trimmed();
+
+    if (m_regionLineEdit)
+        m_regionLineEdit->setText(g_settings->startingRegion);
+    if (m_regionContextSpinBox)
+        m_regionContextSpinBox->setValue(contextBp);
+    if (ui->graphScopeComboBox->currentIndex() != int(AROUND_REGION))
+        ui->graphScopeComboBox->setCurrentIndex(int(AROUND_REGION));
+    else
+        g_settings->graphScope = AROUND_REGION;
+
+    drawGraph();
 }

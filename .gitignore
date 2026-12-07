@@ -64,6 +64,7 @@ Bandage.app
 
 # build dir
 build
+crates/*/target/
 
 # Misc
 *DS_Store*

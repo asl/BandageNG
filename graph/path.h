@@ -26,6 +26,7 @@
 #include <QList>
 #include <QString>
 
+#include <cstdint>
 #include <vector>
 
 class DeBruijnNode;
@@ -122,9 +123,11 @@ private:
 
 struct Walk {
     std::string sampleId;
-    unsigned seqStart, seqEnd;
-    unsigned hapIndex;
+    uint64_t seqStart = 0;
+    uint64_t seqEnd = 0;
+    unsigned hapIndex = 0;
     Path walk;
+    std::string seqId;
 };
 
 #endif // PATH_H

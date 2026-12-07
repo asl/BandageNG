@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.28)
-project(BandageNG LANGUAGES CXX)
+project(BandageNG LANGUAGES C CXX)
+
+set(BANDAGE_ENABLE_GBZ "AUTO" CACHE STRING "Enable native GBZ/GBZ-base support via Rust FFI (AUTO, ON, OFF)")
+set_property(CACHE BANDAGE_ENABLE_GBZ PROPERTY STRINGS AUTO ON OFF)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -52,6 +55,7 @@ set(LIB_SOURCES
     ui/dialogs/myprogressdialog.cpp
     ui/nodewidthvisualaid.cpp
     ui/dialogs/pathspecifydialog.cpp
+    ui/dialogs/qtlbrowserdialog.cpp
     ui/dialogs/querypathsdialog.cpp
     ui/dialogs/settingsdialog.cpp
     ui/widgets/verticallabel.cpp
@@ -64,6 +68,7 @@ set(LIB_SOURCES
     graph/fastawriter.cpp
     graph/io.cpp
     graph/graphscope.cpp
+    graph/genomicregion.cpp
     graphsearch/graphsearch.cpp)
 
 set(FORMS
@@ -84,6 +89,7 @@ set(FORMS
 set(CLI_SOURCES
     command_line/commoncommandlinefunctions.cpp
     command_line/image.cpp
+    command_line/indexgbz.cpp
     command_line/info.cpp
     command_line/layout.cpp
     command_line/load.cpp
@@ -127,6 +133,45 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(zstd)
 
+string(TOUPPER "${BANDAGE_ENABLE_GBZ}" _bandage_gbz_mode)
+set(BANDAGE_GBZ_ENABLED FALSE)
+if(_bandage_gbz_mode STREQUAL "ON" OR _bandage_gbz_mode STREQUAL "TRUE" OR _bandage_gbz_mode STREQUAL "1")
+  if(WIN32)
+    message(FATAL_ERROR "Native GBZ/GBZ-base support via Rust is not supported on Windows because upstream simple-sds/htscodecs-wrapper require Unix APIs (configure with -DBANDAGE_ENABLE_GBZ=OFF or AUTO).")
+  endif()
+  find_program(CARGO_EXECUTABLE cargo REQUIRED)
+  set(BANDAGE_GBZ_ENABLED TRUE)
+elseif(_bandage_gbz_mode STREQUAL "AUTO")
+  if(WIN32)
+    message(STATUS "Windows build: disabling native GBZ/GBZ-base support (upstream simple-sds/htscodecs-wrapper require Unix APIs)")
+  else()
+    find_program(CARGO_EXECUTABLE cargo)
+    if(CARGO_EXECUTABLE)
+      set(BANDAGE_GBZ_ENABLED TRUE)
+    else()
+      message(STATUS "cargo not found; building without native GBZ/GBZ-base support (pass -DBANDAGE_ENABLE_GBZ=OFF to silence)")
+    endif()
+  endif()
+elseif(NOT (_bandage_gbz_mode STREQUAL "OFF" OR _bandage_gbz_mode STREQUAL "FALSE" OR _bandage_gbz_mode STREQUAL "0"))
+  message(FATAL_ERROR "Invalid BANDAGE_ENABLE_GBZ value '${BANDAGE_ENABLE_GBZ}'. Expected AUTO, ON, or OFF.")
+endif()
+
+if(BANDAGE_GBZ_ENABLED)
+  message(STATUS "Enabling native GBZ/GBZ-base support via Corrosion (cargo: ${CARGO_EXECUTABLE})")
+  FetchContent_Declare(
+      Corrosion
+      URL "https://github.com/corrosion-rs/corrosion/archive/refs/tags/v0.6.0.tar.gz"
+      URL_HASH "SHA256=0b53fe8ec121391890fdded39cd306ef18b853b49b60b81789aee66ccf27f789"
+      DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  )
+  FetchContent_MakeAvailable(Corrosion)
+  corrosion_import_crate(
+      MANIFEST_PATH "${CMAKE_SOURCE_DIR}/crates/bandage_gbz_ffi/Cargo.toml"
+      LOCKED
+  )
+  add_compile_definitions(BANDAGE_ENABLE_GBZ=1)
+endif()
+
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
@@ -134,14 +179,23 @@ set(CMAKE_AUTOUIC ON)
 add_library(BandageLayout STATIC layout/graphlayoutworker.cpp layout/io.cpp layout/graphlayout.cpp)
 target_link_libraries(BandageLayout PRIVATE OGDF Qt6::Concurrent Qt6::Gui Qt6::Widgets)
 
-add_library(BandageIo STATIC
+set(BANDAGE_IO_SOURCES
         io/gfa.cpp
         io/bedloader.cpp
         io/fileutils.cpp
         io/cigar.cpp
         io/gaf.cpp
         io/filedownloader.cpp)
-target_link_libraries(BandageIo PRIVATE Qt6::Gui Qt6::Widgets Qt6::Network foonathan::lexy)
+if(BANDAGE_GBZ_ENABLED)
+  list(APPEND BANDAGE_IO_SOURCES io/gbz_session.cpp)
+endif()
+
+add_library(BandageIo STATIC ${BANDAGE_IO_SOURCES})
+target_include_directories(BandageIo PUBLIC "${CMAKE_SOURCE_DIR}")
+target_link_libraries(BandageIo PUBLIC llvmSupport foonathan::lexy PRIVATE Qt6::Gui Qt6::Widgets Qt6::Network)
+if(BANDAGE_GBZ_ENABLED)
+  target_link_libraries(BandageIo PRIVATE bandage_gbz_ffi)
+endif()
 
 # FIXME: Untagle this
 include_directories(ui)

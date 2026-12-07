@@ -16,14 +16,18 @@
 // along with Bandage.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "graphscope.h"
+#include "genomicregion.h"
 
 #include "graphsearch/queries.h"
 
 #include "program/settings.h"
 
 #include "assemblygraph.h"
+#include "debruijnnode.h"
 #include "path.h"
 
+#include <algorithm>
+#include <limits>
 #include <unordered_set>
 #include <vector>
 
@@ -88,11 +92,11 @@ namespace graph {
                 return pathIt->nodes();
             }
             case AROUND_WALKS: {
-                auto pathIt = graph.m_deBruijnGraphWalks.find(graphScope.walk().toStdString());
-                if (pathIt == graph.m_deBruijnGraphWalks.end())
+                const Walk *walk = graph.findWalk(graphScope.walk().toStdString());
+                if (!walk)
                     return textError("Invalid walk", "No walk with such sequence name is loaded");
 
-                return pathIt->walk.nodes();
+                return walk->walk.nodes();
             }
             case AROUND_COMPONENT: {
                 QStringList pathNames = splitCommaSeparated(graphScope.componentPaths());
@@ -137,12 +141,12 @@ namespace graph {
 
                 QStringList missingWalks;
                 for (const QString &name : walkNames) {
-                    auto walkIt = graph.m_deBruijnGraphWalks.find(name.toStdString());
-                    if (walkIt == graph.m_deBruijnGraphWalks.end()) {
+                    const Walk *walk = graph.findWalk(name.toStdString());
+                    if (!walk) {
                         missingWalks.push_back(name);
                         continue;
                     }
-                    appendUnique(nodesInGraph, seen, walkIt->walk.nodes());
+                    appendUnique(nodesInGraph, seen, walk->walk.nodes());
                 }
                 if (!missingWalks.empty()) {
                     return textError("Invalid walk",
@@ -179,6 +183,108 @@ namespace graph {
                 }
                 return startingNodes;
             }
+            case AROUND_REGION: {
+                auto parsed = GenomicRegion::parse(graphScope.region().toStdString());
+                if (!parsed)
+                    return textError("Invalid genomic region", bandage::toString(parsed.takeError()));
+                const GenomicRegion &reg = *parsed;
+
+                // If a GBZ dynamic window slice just populated this AssemblyGraph, draw the whole sliced window.
+                if (graph.isGbzWindowActive()) {
+                    std::vector<OrientedNode> allPositive;
+                    allPositive.reserve(graph.m_deBruijnGraphNodes.size() / 2 + 1);
+                    for (OrientedNode node : graph.canonical_nodes())
+                        allPositive.push_back(node);
+                    return allPositive;
+                }
+
+                std::unordered_set<OrientedNode> seen;
+                std::vector<OrientedNode> startingNodes;
+
+                // TODO: Replace with std::string_view::ends_with in C++20.
+                auto ends_with = [](std::string_view str, std::string_view suffix) {
+                    return str.size() >= suffix.size() &&
+                           str.compare(str.size() - suffix.size(), suffix.size(), suffix) == 0;
+                };
+
+                // 1. Check GFA Walks (with 0-based seqStart..seqEnd interval semantics)
+                for (const Walk &w : graph.m_deBruijnGraphWalks) {
+                    if (w.seqId != reg.contig)
+                        continue;
+                    if (!reg.sample.empty() && w.sampleId != reg.sample)
+                        continue;
+                    if (reg.haplotype.has_value() && w.hapIndex != *reg.haplotype)
+                        continue;
+
+                    uint64_t walkEnd = w.seqEnd;
+                    if (walkEnd <= w.seqStart)
+                        walkEnd = w.seqStart + static_cast<uint64_t>(std::max<int>(0, w.walk.getLength()));
+                    if (walkEnd <= reg.start || w.seqStart >= reg.end)
+                        continue;
+
+                    uint64_t overlapStart = std::max(reg.start, w.seqStart) - w.seqStart;
+                    uint64_t overlapEnd = std::min(reg.end, walkEnd) - w.seqStart;
+                    if (overlapEnd <= overlapStart)
+                        continue;
+
+                    int maxInt = std::numeric_limits<int>::max();
+                    int pos1Start = static_cast<int>(std::min<uint64_t>(overlapStart + 1, static_cast<uint64_t>(maxInt)));
+                    int pos1End = static_cast<int>(std::min<uint64_t>(overlapEnd, static_cast<uint64_t>(maxInt)));
+                    if (pos1End >= pos1Start)
+                        appendUnique(startingNodes, seen, w.walk.getNodesAt(pos1Start, pos1End));
+                }
+
+                // 2. Check GFA Paths (exact PanSN match or '#<contig>' / bare contig match)
+                if (startingNodes.empty()) {
+                    std::string target = reg.targetName();
+                    std::string suffix = "#" + reg.contig;
+                    std::string key;
+                    for (auto it = graph.m_deBruijnGraphPaths.begin(); it != graph.m_deBruijnGraphPaths.end(); ++it) {
+                        it.key(key);
+                        bool match = (key == target) || (key == reg.contig) ||
+                                     (reg.sample.empty() && ends_with(key, suffix));
+                        if (!match)
+                            continue;
+                        int pLen = it->getLength();
+                        if (pLen <= 0 || static_cast<uint64_t>(pLen) <= reg.start)
+                            continue;
+                        int pos1Start = static_cast<int>(reg.start) + 1;
+                        int pos1End = static_cast<int>(std::min<uint64_t>(static_cast<uint64_t>(pLen), reg.end));
+                        if (pos1End >= pos1Start)
+                            appendUnique(startingNodes, seen, it->getNodesAt(pos1Start, pos1End));
+                    }
+                }
+
+                // 3. Check rGFA tags (SN:Z + SO:i/SS:i)
+                if (startingNodes.empty()) {
+                    for (const auto &[nodePtr, tags] : graph.m_nodeTags) {
+                        if (!nodePtr)
+                            continue;
+                        auto sn = gfa::getTag<std::string>("SN", tags);
+                        if (!sn || *sn != reg.contig)
+                            continue;
+                        auto so = gfa::getTag<int64_t>("SO", tags);
+                        if (!so)
+                            so = gfa::getTag<int64_t>("SS", tags);
+                        if (!so || *so < 0)
+                            continue;
+                        uint64_t nodeStart = static_cast<uint64_t>(*so);
+                        uint64_t nodeLen = static_cast<uint64_t>(std::max<int>(0, nodePtr->getLength()));
+                        uint64_t nodeEnd = nodeStart + nodeLen;
+                        if (nodeEnd > reg.start && nodeStart < reg.end) {
+                            OrientedNode on(const_cast<DeBruijnNode *>(nodePtr));
+                            if (seen.insert(on).second)
+                                startingNodes.push_back(on);
+                        }
+                    }
+                }
+
+                if (startingNodes.empty()) {
+                    return textError("Region not found",
+                                     QString("No nodes or walks matched genomic region '%1'.").arg(graphScope.region()).toStdString());
+                }
+                return startingNodes;
+            }
         }
 
         return std::vector<OrientedNode>{};
@@ -188,7 +294,7 @@ namespace graph {
                 double minDepthRange, double maxDepthRange,
                 const search::Queries *queries, const QString &queryName,
                 const QString &pathName, unsigned distance,
-                const QString &walkName) {
+                const QString &walkName, const QString &region) {
         switch (graphScope) {
             case WHOLE_GRAPH:
                 return Scope::wholeGraph();
@@ -204,6 +310,8 @@ namespace graph {
                 return Scope::depthRange(minDepthRange, maxDepthRange);
             case AROUND_COMPONENT:
                 return Scope::aroundComponent(nodesList, pathName, walkName);
+            case AROUND_REGION:
+                return Scope::aroundRegion(region, distance);
         }
 
         assert(0 && "Invalid scope!");

@@ -29,6 +29,8 @@
 #include <QDateTime>
 #include <QStringList>
 
+class AssemblyGraph;
+
 QString getElapsedTime(const QDateTime& start, const QDateTime& end);
 
 QStringList wrapText(QString text, int width, int firstLineIndent, int laterLineIndent);
@@ -49,5 +51,6 @@ void outputText(const QStringList& text, QTextStream *out);
 bool loadAssemblyGraph(const QString &filename, QTextStream &err);
 void writeTextError(QTextStream &out, bandage::Error err);
 void getOnlineHelpMessage(QStringList *text);
+bool checkUnslicedGbzError(const AssemblyGraph &graph, QTextStream &err);
 
 #endif // COMMANDCOMMANDLINEFUNCTIONS_H
