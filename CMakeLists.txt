@@ -119,6 +119,8 @@ FetchContent_MakeAvailable(cli11)
 
 set(ZSTD_BUILD_STATIC ON)
 set(ZSTD_BUILD_SHARED OFF)
+# Bandage only links libzstd; CLI tools are unused and hang linking on universal macOS CI.
+set(ZSTD_BUILD_PROGRAMS OFF)
 FetchContent_Declare(
     zstd
     URL "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz"
