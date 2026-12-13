@@ -72,9 +72,13 @@ jobs:
           name: BandageNG-Linux-${{steps.commit.outputs.short}}.AppImage
           path: ${{github.workspace}}/build/BandageNG*.AppImage
 
+  # Universal macOS via separate single-arch builds + lipo. Default
+  # macos-latest (= macos-26-arm64, Xcode 26.6 / Clang 21) wedges AppleClang
+  # on Qt moc when cross-building the x86_64 slice; try Xcode 26.3 (Clang 17).
   build-mac:
     runs-on: macos-latest
     name: '🍎 macOS'
+    timeout-minutes: 90
     steps:
       - id: commit
         uses: pr-mpt/actions-commit-hash@v3
@@ -83,6 +87,12 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
+
+      - name: '⚙️ Select Xcode 26.3'
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.3.app
+          xcodebuild -version
+          clang --version
 
       - name: '⚙️ Grab cmake & ninja'
         uses: lukka/get-cmake@latest
@@ -94,23 +104,70 @@ jobs:
           cache-key-prefix: ${{ runner.os }}-QtCache
           version: ${{env.QT_VERSION}}
 
-      - name: '⚙️ Configure CMake'
-        run:  cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64" -DCMAKE_INSTALL_PREFIX=/usr -G Ninja
+      - name: '⚙️ Configure CMake (x86_64)'
+        timeout-minutes: 10
+        run: >
+          cmake -B ${{github.workspace}}/build-x64
+          -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}}
+          -DCMAKE_OSX_ARCHITECTURES=x86_64
+          -DCMAKE_INSTALL_PREFIX=/usr
+          -G Ninja
 
-      - name: '🚧 Build'
-        run: cmake --build ${{github.workspace}}/build --config ${{env.BUILD_TYPE}}
+      - name: '🚧 Build x86_64'
+        timeout-minutes: 40
+        run: >
+          cmake --build ${{github.workspace}}/build-x64
+          --config ${{env.BUILD_TYPE}}
+          --target BandageNG
+
+      - name: '⚙️ Configure CMake (arm64)'
+        timeout-minutes: 10
+        run: >
+          cmake -B ${{github.workspace}}/build-arm64
+          -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}}
+          -DCMAKE_OSX_ARCHITECTURES=arm64
+          -DCMAKE_INSTALL_PREFIX=/usr
+          -G Ninja
+
+      - name: '🚧 Build arm64'
+        timeout-minutes: 40
+        run: >
+          cmake --build ${{github.workspace}}/build-arm64
+          --config ${{env.BUILD_TYPE}}
+          --target BandageNG
+
+      - name: '🔗 Lipo universal BandageNG'
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          ARM="${{github.workspace}}/build-arm64/BandageNG.app/Contents/MacOS/BandageNG"
+          X64="${{github.workspace}}/build-x64/BandageNG.app/Contents/MacOS/BandageNG"
+          lipo -info "$ARM"
+          lipo -info "$X64"
+          lipo -create "$ARM" "$X64" -output "${ARM}.universal"
+          mv "${ARM}.universal" "$ARM"
+          INFO=$(lipo -info "$ARM")
+          echo "$INFO"
+          echo "$INFO" | grep -q 'x86_64'
+          echo "$INFO" | grep -q 'arm64'
 
       - name: '📦 Make DMG'
-        working-directory: ${{github.workspace}}/build
+        timeout-minutes: 15
+        working-directory: ${{github.workspace}}/build-arm64
         run: |
           macdeployqt BandageNG.app -dmg
+          # Confirm deployed Qt libs are fat when present (aqt macOS Qt is usually universal).
+          find BandageNG.app/Contents/Frameworks -type f -perm +111 2>/dev/null | head -5 | while read -r f; do
+            echo "== $f =="
+            lipo -info "$f" || true
+          done
           mv *.dmg BandageNG-macOS-${{steps.commit.outputs.short}}.dmg
 
       - name: '📤 Upload artifact: DMG'
         uses: actions/upload-artifact@v4
         with:
           name: BandageNG-macOS-${{steps.commit.outputs.short}}.dmg
-          path: ${{github.workspace}}/build/BandageNG*.dmg
+          path: ${{github.workspace}}/build-arm64/BandageNG*.dmg
 
   build-windows:
     runs-on: windows-latest
@@ -159,9 +216,10 @@ jobs:
           name: BandageNG-win-${{steps.commit.outputs.short}}.zip
           path: ${{github.workspace}}/build/BandageNG*.zip
 
-  # Upload continuous build
+  # Upload continuous build (skip for test branch pushes / ad-hoc dispatch)
   upload:
       name: '🗂 Create release and upload artifacts'
+      if: github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v')
       needs:
         - build-linux
         - build-mac

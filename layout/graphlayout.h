@@ -49,7 +49,12 @@ private:
     phmap::flat_hash_map<OrientedNode, adt::SmallPODVector<T>> m_data;
 };
 
-using GraphLayout = GraphLayoutStorage<QPointF>;
+// Distinct class (not a typedef) so QObject headers can forward-declare it and
+// keep AUTOMOC TUs free of the debruijn/phmap include stack.
+class GraphLayout : public GraphLayoutStorage<QPointF> {
+public:
+    using GraphLayoutStorage<QPointF>::GraphLayoutStorage;
+};
 
 namespace layout {
     GraphLayout fromGraph(const AssemblyGraph &graph, bool simplified = false);

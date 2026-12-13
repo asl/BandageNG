@@ -149,7 +149,7 @@ int handleImageCmd(QApplication *app,
                                  g_settings->fastLayoutComponentThreshold);
         if (cmd.m_progress)
             attachLayoutProgress(worker, err);
-        GraphLayoutStorage layout = worker.layoutGraph(*g_assemblyGraph);
+        GraphLayout layout = worker.layoutGraph(*g_assemblyGraph);
 
         scene.addGraphicsItemsToScene(*g_assemblyGraph, layout);
         scene.setSceneRectangle();
