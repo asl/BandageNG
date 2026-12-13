@@ -31,6 +31,7 @@
 #include "graph/graphscope.h"
 #include "io/bedloader.h"
 
+#include "layout/graphlayout.h"
 #include "layout/graphlayoutworker.h"
 #include "layout/io.h"
 #include "ui/bandagegraphicsscene.h"

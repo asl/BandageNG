@@ -17,6 +17,7 @@
 // along with Bandage.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "graphlayoutworker.h"
+#include "graphlayout.h"
 #include "graph/assemblygraph.h"
 #include "graph/debruijnnode.h"
 #include "graph/debruijnedge.h"
