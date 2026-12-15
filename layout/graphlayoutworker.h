@@ -17,8 +17,6 @@
 
 #pragma once
 
-#include "graphlayout.h"
-
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -29,6 +27,7 @@
 #include <QFutureSynchronizer>
 
 class AssemblyGraph;
+class GraphLayout;
 class GraphLayouter;
 
 class GraphLayoutWorker : public QObject {

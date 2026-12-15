@@ -104,7 +104,7 @@ int handleLayoutCmd(QApplication *app,
                              g_settings->fastLayoutComponentThreshold);
     if (cmd.m_progress)
         attachLayoutProgress(worker, err);
-    GraphLayoutStorage layout = worker.layoutGraph(*g_assemblyGraph);
+    GraphLayout layout = worker.layoutGraph(*g_assemblyGraph);
 
     auto outputFile = QString::fromStdString(cmd.m_layout.generic_string());
     bool success = (isTSV ?

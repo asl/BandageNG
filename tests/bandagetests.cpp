@@ -35,6 +35,7 @@
 #include "io/gbz_session.h"
 #endif
 
+#include "layout/graphlayout.h"
 #include "layout/graphlayoutworker.h"
 #include "layout/io.h"
 #include "ui/bandagegraphicsscene.h"
