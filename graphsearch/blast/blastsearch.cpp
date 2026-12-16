@@ -28,7 +28,9 @@
 #include <QProcess>
 #include <QTemporaryFile>
 
+#include <algorithm>
 #include <cmath>
+#include <utility>
 
 using namespace search;
 
@@ -352,8 +354,16 @@ buildHitsFromBlastOutput(QString blastOutput,
         int alignmentLength = alignmentParts[3].toInt();
         int numberMismatches = alignmentParts[4].toInt();
         int numberGapOpens = alignmentParts[5].toInt();
+        // Tabular blastx-style rows report query positions on the forward
+        // sequence but in alignment order, so reverse-frame hits arrive with
+        // qstart > qend. Bandage runs blastn/tblastn (which keep query order),
+        // but normalize anyway: the values are already the covered interval,
+        // not RC-remapped coordinates.
         int queryStart = alignmentParts[6].toInt();
         int queryEnd = alignmentParts[7].toInt();
+        if (queryStart > queryEnd)
+            std::swap(queryStart, queryEnd);
+
         int nodeStart = alignmentParts[8].toInt();
         int nodeEnd = alignmentParts[9].toInt();
         SciNot eValue(alignmentParts[10]);
@@ -361,6 +371,11 @@ buildHitsFromBlastOutput(QString blastOutput,
 
         Query *query = queries.getQueryFromName(queryName);
         if (query == nullptr)
+            continue;
+
+        queryStart = std::clamp(queryStart, 1, int(query->getLength()));
+        queryEnd = std::clamp(queryEnd, 1, int(query->getLength()));
+        if (queryStart > queryEnd)
             continue;
 
         // Check the user-defined filters.

@@ -432,6 +432,13 @@ else
     # macOS; skip rather than fail where it is absent.
     echo "SKIP: querypaths diamond (diamond not found on PATH)"
 fi
+if command -v mmseqs >/dev/null; then
+    check_querypaths_tsv mmseqs2 "$bandagepath" querypaths inputs/test_diamond.gfa inputs/test_diamond.fasta tmp/qp --searcher mmseqs2
+else
+    # MMseqs2 is installed from a static release tarball on Linux and from
+    # Homebrew on macOS; skip rather than fail where it is absent.
+    echo "SKIP: querypaths mmseqs2 (mmseqs not found on PATH)"
+fi
 
 # Fast large-component layout CLI flags and determinism
 test_all "$bandagepath --fastlayoutnodes" 114 "" "--fastlayoutnodes: 1 required INT:INT in [100 - 1000000] missing Run with --help or --helpall for more information."

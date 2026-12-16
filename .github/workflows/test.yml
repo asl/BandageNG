@@ -84,6 +84,20 @@ jobs:
              diamond --version
         shell: bash
 
+      # MMseqs2 ships as a statically linked binary inside a nested directory of
+      # its own tarball.  The SSE4.1 build runs on any modern x86-64 runner.
+      - name: Install MMseqs2
+        if: runner.os == 'Linux'
+        run: |
+             set -euo pipefail
+             curl -sSfL --retry 3 \
+               -o "$RUNNER_TEMP/mmseqs-linux-sse41.tar.gz" \
+               "https://github.com/soedinglab/mmseqs2/releases/download/20-ae60e/mmseqs-linux-sse41.tar.gz"
+             tar xzf "$RUNNER_TEMP/mmseqs-linux-sse41.tar.gz" -C "$RUNNER_TEMP"
+             sudo install -m 0755 "$RUNNER_TEMP/mmseqs/bin/mmseqs" /usr/local/bin/mmseqs
+             mmseqs version
+        shell: bash
+
       - name: Configure CMake
         run: cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DCMAKE_C_COMPILER_LAUNCHER=sccache -D CMAKE_CXX_COMPILER_LAUNCHER=sccache -G Ninja
 

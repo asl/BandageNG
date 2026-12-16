@@ -29,6 +29,7 @@ enum GraphSearchKind {
     Minimap2,
     NHMMER,
     DIAMOND,
+    MMSEQS2,
 };
 
 // This is a class to hold all graph node search related stuff.

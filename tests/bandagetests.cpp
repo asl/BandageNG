@@ -219,6 +219,7 @@ private slots:
     void minimap2Search();
     void hmmerSearch();
     void diamondSearch();
+    void mmseqs2Search();
     void gfaJumpsOverlapsAndFastaCircularity();
     void partialNodeNameScope();
     void collapsePalindromeEdges();
@@ -777,6 +778,12 @@ void BandageTests::blastSearch()
     QCOMPARE(one_mismatchHit->m_percentIdentity < 100.0, true);
     QCOMPARE(one_insertionHit->m_percentIdentity < 100.0, true);
     QCOMPARE(one_deletionHit->m_percentIdentity < 100.0, true);
+
+    for (const auto &hit : g_graphSearch->queries().allHits()) {
+        QVERIFY(hit->m_queryStart <= hit->m_queryEnd);
+        QVERIFY(hit->getQueryCoverageFraction() >= 0.0);
+        QVERIFY(hit->getQueryCoverageFraction() <= 1.0);
+    }
 }
 
 
@@ -3710,6 +3717,7 @@ void BandageTests::diamondSearch() {
     QVERIFY2(nuclQuery->hitCount() > 0, "blastx produced no hits");
 
     bool forwardHit = false;
+    bool reverseHit = false;
     for (const auto &hit : nuclQuery->getHits()) {
         // Every reading frame is stored on the node it was translated from, so
         // reverse frames come back as hits on s-.
@@ -3717,10 +3725,20 @@ void BandageTests::diamondSearch() {
         // Nucleotide coordinates must fall inside the 71 bp node.
         QVERIFY(hit->m_nodeStart >= 1);
         QVERIFY(hit->m_nodeEnd <= sequence.size());
+        // blastx reports reverse-frame query intervals with qstart > qend; the
+        // parser must order them so coverage stays non-negative.
+        QVERIFY(hit->m_queryStart <= hit->m_queryEnd);
+        QVERIFY(hit->getQueryCoverageFraction() >= 0.0);
+        QVERIFY(hit->getQueryCoverageFraction() <= 1.0);
         if (hit->m_node == node)
             forwardHit = true;
+        else
+            reverseHit = true;
     }
     QVERIFY(forwardHit);
+    QVERIFY2(reverseHit, "blastx produced no reverse-frame hits to exercise query-coordinate ordering");
+    QVERIFY(nuclQuery->fractionCoveredByHits() >= 0.0);
+    QVERIFY(nuclQuery->fractionCoveredByHits() <= 1.0);
 
     // blastp path: protein query in the forward frame of the node.
     const QString protPath = tempFile("diamond-prot.fasta");
@@ -3738,6 +3756,9 @@ void BandageTests::diamondSearch() {
         // 23 amino acids map onto 69 nucleotides starting at the frame offset.
         QVERIFY(hit->m_nodeEnd - hit->m_nodeStart + 1 >= 67);
         QVERIFY(hit->m_nodeEnd <= sequence.size());
+        QVERIFY(hit->m_queryStart <= hit->m_queryEnd);
+        QVERIFY(hit->getQueryCoverageFraction() >= 0.0);
+        QVERIFY(hit->getQueryCoverageFraction() <= 1.0);
         proteinHit = true;
     }
     QVERIFY(proteinHit);
@@ -3764,6 +3785,101 @@ void BandageTests::diamondSearch() {
     QVERIFY2(error.isEmpty(), qPrintable(error));
     QVERIFY2(g_graphSearch->getQueryFromName("prot")->getPathCount() > 0,
              "no query paths found from the DIAMOND path hits");
+}
+
+void BandageTests::mmseqs2Search() {
+    const QByteArray sequence = diamondNodeSequence();
+    const QString gfaPath = tempFile("mmseqs2-search.gfa");
+    QVERIFY(writeTextFile(gfaPath, "S\ts\t" + sequence + "\n"));
+    requireGraphLoad(gfaPath);
+    OrientedNode node = graphNode("s+");
+    QVERIFY(node != nullptr);
+
+    // Translated path: nucleotide query against the protein database.
+    const QString nuclPath = tempFile("mmseqs2-nucl.fasta");
+    QVERIFY(writeTextFile(nuclPath, ">nucl\n" + sequence + "\n"));
+    g_graphSearch = search::GraphSearch::get(search::MMSEQS2, QDir(m_tmpDir.path()));
+    QString error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, nuclPath, false);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(g_graphSearch->annotationGroupName(), QString("MMseqs2 hits"));
+    search::Query *nuclQuery = g_graphSearch->getQueryFromName("nucl");
+    QVERIFY(nuclQuery != nullptr);
+    QCOMPARE(nuclQuery->getSequenceType(), search::NUCLEOTIDE);
+    QVERIFY2(nuclQuery->hitCount() > 0, "the translated search produced no hits");
+
+    bool forwardHit = false;
+    bool reverseHit = false;
+    for (const auto &hit : nuclQuery->getHits()) {
+        QVERIFY(hit->m_node == node || hit->m_node == node.reverse());
+        QVERIFY(hit->m_nodeStart >= 1);
+        QVERIFY(hit->m_nodeEnd <= sequence.size());
+        // Translated search reports reverse-strand query intervals with
+        // qstart > qend; the parser must order them so coverage stays
+        // non-negative.
+        QVERIFY(hit->m_queryStart <= hit->m_queryEnd);
+        QVERIFY(hit->getQueryCoverageFraction() >= 0.0);
+        QVERIFY(hit->getQueryCoverageFraction() <= 1.0);
+        if (hit->m_node == node)
+            forwardHit = true;
+        else
+            reverseHit = true;
+    }
+    QVERIFY(forwardHit);
+    QVERIFY2(reverseHit, "translated search produced no reverse-strand hits to exercise query-coordinate ordering");
+    QVERIFY(nuclQuery->fractionCoveredByHits() >= 0.0);
+    QVERIFY(nuclQuery->fractionCoveredByHits() <= 1.0);
+
+    // Protein path: blastp-like search against the same database.
+    const QString protPath = tempFile("mmseqs2-prot.fasta");
+    QVERIFY(writeTextFile(protPath, ">prot\nDTREDDLLGSVRGRTAGAGLIRN\n"));
+    g_graphSearch = search::GraphSearch::get(search::MMSEQS2, QDir(m_tmpDir.path()));
+    error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, protPath, false);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    search::Query *protQuery = g_graphSearch->getQueryFromName("prot");
+    QVERIFY(protQuery != nullptr);
+    QCOMPARE(protQuery->getSequenceType(), search::PROTEIN);
+    QVERIFY2(protQuery->hitCount() > 0, "the protein search produced no hits");
+    for (const auto &hit : protQuery->getHits()) {
+        QVERIFY(hit->m_node == node || hit->m_node == node.reverse());
+        QVERIFY(hit->m_nodeEnd - hit->m_nodeStart + 1 >= 67);
+        QVERIFY(hit->m_nodeEnd <= sequence.size());
+        QVERIFY(hit->m_queryStart <= hit->m_queryEnd);
+        QVERIFY(hit->getQueryCoverageFraction() >= 0.0);
+        QVERIFY(hit->getQueryCoverageFraction() <= 1.0);
+    }
+    QVERIFY(protQuery->fractionCoveredByHits() >= 0.0);
+    QVERIFY(protQuery->fractionCoveredByHits() <= 1.0);
+
+    // A bit score threshold above anything the 23-aa alignment can reach
+    // should reject the hit.
+    Settings defaultSettings;
+    g_settings->bitScoreFilter.on = true;
+    g_settings->bitScoreFilter = 1000.0;
+    g_graphSearch = search::GraphSearch::get(search::MMSEQS2, QDir(m_tmpDir.path()));
+    error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, protPath, false);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(g_graphSearch->getQueryFromName("prot")->hitCount(), 0u);
+    *g_settings = defaultSettings;
+
+    // A GFA path record puts the protein into the database too, so the search
+    // also yields query paths.
+    const QString pathGfa = tempFile("mmseqs2-paths.gfa");
+    QVERIFY(writeTextFile(pathGfa, "S\ts\t" + sequence + "\n"
+                                   "P\tp1\ts+\t*\n"));
+    requireGraphLoad(pathGfa);
+    g_graphSearch = search::GraphSearch::get(search::MMSEQS2, QDir(m_tmpDir.path()));
+    error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, protPath);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QVERIFY2(g_graphSearch->getQueryFromName("prot")->getPathCount() > 0,
+             "no query paths found from the MMseqs2 path hits");
+
+    // easy-search fails outright on a nucleotide query too short to translate,
+    // so such a query must be rejected before the tool runs.
+    const QString shortPath = tempFile("mmseqs2-short.fasta");
+    QVERIFY(writeTextFile(shortPath, ">short\nATGAAAACC\n"));
+    g_graphSearch = search::GraphSearch::get(search::MMSEQS2, QDir(m_tmpDir.path()));
+    error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, shortPath, false);
+    QVERIFY2(error.contains("too short"), qPrintable(error));
 }
 
 void BandageTests::gfaJumpsOverlapsAndFastaCircularity() {
