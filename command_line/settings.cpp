@@ -488,12 +488,13 @@ static CLI::App *addDepthColorsSettings(CLI::App &app) {
 static CLI::App *addGraphSearchSettings(CLI::App &app) {
     auto *bs = app.add_option_group("Graph search");
     bs->add_option("--searcher", g_settings->graphSearcher,
-                   "Graph search backend: blast, minimap2, or hmmer (default: blast)")
+                   "Graph search backend: blast, minimap2, hmmer, or diamond (default: blast)")
             ->transform(CLI::CheckedTransformer(
                 std::vector<std::pair<std::string, search::GraphSearchKind>>{
                     {"blast", search::BLAST},
                     {"minimap2", search::Minimap2},
                     {"hmmer", search::NHMMER},
+                    {"diamond", search::DIAMOND},
                 }))
             ->default_val("blast");
     bs->add_option("--searchp", g_settings->searchParameters,
@@ -504,15 +505,15 @@ static CLI::App *addGraphSearchSettings(CLI::App &app) {
                    "Format parameters exactly as they would be used for blastn/tblastn on the command line, and enclose them in quotes.");
 
     add_setting(*bs, "--alfilter", g_settings->alignmentLengthFilter,
-                "Alignment length filter for query hits (BLAST, Minimap2, HMMER). Hits with shorter alignments will be excluded");
+                "Alignment length filter for query hits (BLAST, Minimap2, HMMER, DIAMOND). Hits with shorter alignments will be excluded");
     add_setting(*bs, "--qcfilter", g_settings->queryCoverageFilter,
-                "Query coverage filter for query hits (BLAST, Minimap2, HMMER). Hits with less coverage will be excluded");
+                "Query coverage filter for query hits (BLAST, Minimap2, HMMER, DIAMOND). Hits with less coverage will be excluded");
     add_setting(*bs, "--ifilter", g_settings->identityFilter,
-                "Identity filter for query hits (BLAST only). Hits with less identity will be excluded");
+                "Identity filter for query hits (BLAST and DIAMOND). Hits with less identity will be excluded");
     add_setting(*bs, "--evfilter", g_settings->evalueFilter,
-                "E-value filter for query hits (BLAST and HMMER). Hits with larger e-values will be excluded");
+                "E-value filter for query hits (BLAST, HMMER, and DIAMOND). Hits with larger e-values will be excluded");
     add_setting(*bs, "--bsfilter", g_settings->bitScoreFilter,
-                "Bit score filter for query hits (BLAST and HMMER). Hits with lower bit scores will be excluded");
+                "Bit score filter for query hits (BLAST, HMMER, and DIAMOND). Hits with lower bit scores will be excluded");
 
     return bs;
 }
@@ -530,7 +531,7 @@ static CLI::App *addQueryPathsSettings(CLI::App &app) {
     add_setting(*bqp, "--minmeanid", g_settings->minMeanHitIdentity,
                 "Minimum mean identity of hits in a query path (BLAST only)", /* allow off */ true);
     add_setting(*bqp, "--maxevprod", g_settings->maxEValueProduct,
-                "Maximum e-value product for all hits in a query path (BLAST and HMMER)", /* allow off */ true);
+                "Maximum e-value product for all hits in a query path (BLAST, HMMER, and DIAMOND)", /* allow off */ true);
     add_setting(*bqp, "--minpatlen", g_settings->minLengthPercentage,
                 "Minimum allowed relative path length as compared to the query", /* allow off */ true);
     add_setting(*bqp, "--maxpatlen", g_settings->maxLengthPercentage,

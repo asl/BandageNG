@@ -218,6 +218,7 @@ private slots:
     void hitAnnotationCoordinates();
     void minimap2Search();
     void hmmerSearch();
+    void diamondSearch();
     void gfaJumpsOverlapsAndFastaCircularity();
     void partialNodeNameScope();
     void collapsePalindromeEdges();
@@ -3679,6 +3680,90 @@ void BandageTests::hmmerSearch() {
             proteinHit = proteinHit || hit->m_node == node || hit->m_node == node.reverse();
     }
     QVERIFY(proteinHit);
+}
+
+// A mixed-complexity 71 bp sequence which translates in all three forward and
+// three reverse frames without stops.  DIAMOND's seed-and-extend needs enough
+// compositional variety to align; simple repeats produce no alignments.
+static QByteArray diamondNodeSequence() {
+    return "GATACACGGGAAGACGATCTCTTAGGTTCAGTGCGCGGCAGGACAGCCGGTGCAGGACTTATTCGAAACAT";
+}
+
+void BandageTests::diamondSearch() {
+    const QByteArray sequence = diamondNodeSequence();
+    const QString gfaPath = tempFile("diamond-search.gfa");
+    QVERIFY(writeTextFile(gfaPath, "S\ts\t" + sequence + "\n"));
+    requireGraphLoad(gfaPath);
+    OrientedNode node = graphNode("s+");
+    QVERIFY(node != nullptr);
+
+    // blastx path: nucleotide query, hits on both strands and in all frames.
+    const QString nuclPath = tempFile("diamond-nucl.fasta");
+    QVERIFY(writeTextFile(nuclPath, ">nucl\n" + sequence + "\n"));
+    g_graphSearch = search::GraphSearch::get(search::DIAMOND, QDir(m_tmpDir.path()));
+    QString error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, nuclPath, false);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(g_graphSearch->annotationGroupName(), QString("DIAMOND hits"));
+    search::Query *nuclQuery = g_graphSearch->getQueryFromName("nucl");
+    QVERIFY(nuclQuery != nullptr);
+    QCOMPARE(nuclQuery->getSequenceType(), search::NUCLEOTIDE);
+    QVERIFY2(nuclQuery->hitCount() > 0, "blastx produced no hits");
+
+    bool forwardHit = false;
+    for (const auto &hit : nuclQuery->getHits()) {
+        // Every reading frame is stored on the node it was translated from, so
+        // reverse frames come back as hits on s-.
+        QVERIFY(hit->m_node == node || hit->m_node == node.reverse());
+        // Nucleotide coordinates must fall inside the 71 bp node.
+        QVERIFY(hit->m_nodeStart >= 1);
+        QVERIFY(hit->m_nodeEnd <= sequence.size());
+        if (hit->m_node == node)
+            forwardHit = true;
+    }
+    QVERIFY(forwardHit);
+
+    // blastp path: protein query in the forward frame of the node.
+    const QString protPath = tempFile("diamond-prot.fasta");
+    QVERIFY(writeTextFile(protPath, ">prot\nDTREDDLLGSVRGRTAGAGLIRN\n"));
+    g_graphSearch = search::GraphSearch::get(search::DIAMOND, QDir(m_tmpDir.path()));
+    error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, protPath, false);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    search::Query *protQuery = g_graphSearch->getQueryFromName("prot");
+    QVERIFY(protQuery != nullptr);
+    QCOMPARE(protQuery->getSequenceType(), search::PROTEIN);
+    QVERIFY2(protQuery->hitCount() > 0, "blastp produced no hits");
+    bool proteinHit = false;
+    for (const auto &hit : protQuery->getHits()) {
+        QVERIFY(hit->m_node == node || hit->m_node == node.reverse());
+        // 23 amino acids map onto 69 nucleotides starting at the frame offset.
+        QVERIFY(hit->m_nodeEnd - hit->m_nodeStart + 1 >= 67);
+        QVERIFY(hit->m_nodeEnd <= sequence.size());
+        proteinHit = true;
+    }
+    QVERIFY(proteinHit);
+
+    // A bit score threshold above anything the 23-aa alignment can reach
+    // should reject the hit.
+    Settings defaultSettings;
+    g_settings->bitScoreFilter.on = true;
+    g_settings->bitScoreFilter = 1000.0;
+    g_graphSearch = search::GraphSearch::get(search::DIAMOND, QDir(m_tmpDir.path()));
+    error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, protPath, false);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(g_graphSearch->getQueryFromName("prot")->hitCount(), 0u);
+    *g_settings = defaultSettings;
+
+    // A GFA path record puts the protein into the DIAMOND database too, so the
+    // search also yields query paths.
+    const QString pathGfa = tempFile("diamond-paths.gfa");
+    QVERIFY(writeTextFile(pathGfa, "S\ts\t" + sequence + "\n"
+                                   "P\tp1\ts+\t*\n"));
+    requireGraphLoad(pathGfa);
+    g_graphSearch = search::GraphSearch::get(search::DIAMOND, QDir(m_tmpDir.path()));
+    error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, protPath);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QVERIFY2(g_graphSearch->getQueryFromName("prot")->getPathCount() > 0,
+             "no query paths found from the DIAMOND path hits");
 }
 
 void BandageTests::gfaJumpsOverlapsAndFastaCircularity() {

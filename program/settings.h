@@ -225,8 +225,9 @@ public:
     QString searchParameters;
 
     // Optional query-hit filters. Not all apply to every searcher:
-    // alignment length / query coverage are used by BLAST, Minimap2, and
-    // HMMER; identity is BLAST-only; e-value and bit score are used by BLAST and HMMER.
+    // alignment length / query coverage are used by BLAST, Minimap2, HMMER, and
+    // DIAMOND; identity is used by BLAST and DIAMOND; e-value and bit score are
+    // used by BLAST, HMMER, and DIAMOND.
     IntSetting alignmentLengthFilter;
     FloatSetting queryCoverageFilter;
     FloatSetting identityFilter;
