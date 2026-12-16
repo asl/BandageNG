@@ -66,7 +66,7 @@ jobs:
              if [ "$RUNNER_OS" == "Linux" ]; then
                sudo apt-get install -y ncbi-blast+ imagemagick minimap2 hmmer
              elif [ "$RUNNER_OS" == "macOS" ]; then
-               brew install blast minimap2 hmmer diamond
+               brew install blast minimap2 hmmer diamond mmseqs2
              fi
         shell: bash
 
