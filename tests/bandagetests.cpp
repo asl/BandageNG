@@ -3774,14 +3774,14 @@ void BandageTests::diamondSearch() {
     QCOMPARE(g_graphSearch->getQueryFromName("prot")->hitCount(), 0u);
     *g_settings = defaultSettings;
 
-    // A GFA path record puts the protein into the DIAMOND database too, so the
-    // search also yields query paths.
+    // With includePaths, GFA path sequences are translated into the AA database
+    // alongside nodes, so the search also yields query paths.
     const QString pathGfa = tempFile("diamond-paths.gfa");
     QVERIFY(writeTextFile(pathGfa, "S\ts\t" + sequence + "\n"
                                    "P\tp1\ts+\t*\n"));
     requireGraphLoad(pathGfa);
     g_graphSearch = search::GraphSearch::get(search::DIAMOND, QDir(m_tmpDir.path()));
-    error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, protPath);
+    error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, protPath, true);
     QVERIFY2(error.isEmpty(), qPrintable(error));
     QVERIFY2(g_graphSearch->getQueryFromName("prot")->getPathCount() > 0,
              "no query paths found from the DIAMOND path hits");
@@ -3861,14 +3861,14 @@ void BandageTests::mmseqs2Search() {
     QCOMPARE(g_graphSearch->getQueryFromName("prot")->hitCount(), 0u);
     *g_settings = defaultSettings;
 
-    // A GFA path record puts the protein into the database too, so the search
-    // also yields query paths.
+    // With includePaths, GFA path sequences are translated into the AA database
+    // alongside nodes, so the search also yields query paths.
     const QString pathGfa = tempFile("mmseqs2-paths.gfa");
     QVERIFY(writeTextFile(pathGfa, "S\ts\t" + sequence + "\n"
                                    "P\tp1\ts+\t*\n"));
     requireGraphLoad(pathGfa);
     g_graphSearch = search::GraphSearch::get(search::MMSEQS2, QDir(m_tmpDir.path()));
-    error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, protPath);
+    error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, protPath, true);
     QVERIFY2(error.isEmpty(), qPrintable(error));
     QVERIFY2(g_graphSearch->getQueryFromName("prot")->getPathCount() > 0,
              "no query paths found from the MMseqs2 path hits");
