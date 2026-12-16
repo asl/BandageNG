@@ -4473,7 +4473,7 @@ discrepancy (bases):</string>
              </size>
             </property>
             <property name="toolTip">
-             <string>This is a minimum value for the mean of the percent identity for the hits in a query path, weighted by the hits' lengths. Paths with a mean hit percent identity less than this setting will not be included in the query's paths. Applies to BLAST only (other searchers do not report identity).&lt;br&gt;&lt;br&gt;
+             <string>This is a minimum value for the mean of the percent identity for the hits in a query path, weighted by the hits' lengths. Paths with a mean hit percent identity less than this setting will not be included in the query's paths. Applies to BLAST and DIAMOND (the other searchers do not report identity).&lt;br&gt;&lt;br&gt;
                                                 Set to a higher value to make query paths more stringent.</string>
             </property>
            </widget>
@@ -4513,7 +4513,7 @@ discrepancy (bases):</string>
              </size>
             </property>
             <property name="toolTip">
-             <string>This is a maximum value for the product of the e-values of all the hits in a query path. Paths with an e-value product greater than this setting will not be included in the query's paths. Applies to BLAST and HMMER.&lt;br&gt;&lt;br&gt;
+             <string>This is a maximum value for the product of the e-values of all the hits in a query path. Paths with an e-value product greater than this setting will not be included in the query's paths. Applies to BLAST, HMMER, and DIAMOND.&lt;br&gt;&lt;br&gt;
                                               Set to a lower value to make query paths more stringent.</string>
             </property>
            </widget>

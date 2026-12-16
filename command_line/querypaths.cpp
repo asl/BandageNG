@@ -34,7 +34,7 @@ CLI::App *addQueryPathsSubcommand(CLI::App &app,
     qp->add_option("<graph>", cmd.m_graph, "A graph file of any type supported by Bandage")
             ->required()->check(CLI::ExistingFile);
     qp->add_option("<queries>", cmd.m_queries,
-                   "A query file for the active searcher (FASTA for BLAST/minimap2, HMM for hmmer)")
+                   "A query file for the active searcher (FASTA for BLAST/minimap2/diamond, HMM for hmmer)")
             ->required()->check(CLI::ExistingFile);
     qp->add_option("<output_prefix>", cmd.m_prefix, "The output file prefix (used to create the '.tsv' output file, and possibly FASTA files as well, depending on options)")
             ->required();

@@ -61,12 +61,12 @@ jobs:
           cache-key-prefix: ${{ runner.os }}-QtCache
           version: ${{env.QT_VERSION}}
 
-      - name: Install BLAST
+      - name: Install graph search tools
         run: |
              if [ "$RUNNER_OS" == "Linux" ]; then
-               sudo apt-get install -y ncbi-blast+ imagemagick minimap2 hmmer
+               sudo apt-get install -y ncbi-blast+ imagemagick minimap2 hmmer diamond
              elif [ "$RUNNER_OS" == "macOS" ]; then
-               brew install blast minimap2 hmmer
+               brew install blast minimap2 hmmer diamond
              fi
         shell: bash
 

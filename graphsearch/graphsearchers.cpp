@@ -20,6 +20,7 @@
 #include "blast/blastsearch.h"
 #include "minimap2/minimap2search.h"
 #include "hmmer/hmmersearch.h"
+#include "diamond/diamondsearch.h"
 
 #include <memory>
 
@@ -38,6 +39,9 @@ std::unique_ptr<GraphSearch> GraphSearch::get(GraphSearchKind kind,
             break;
         case NHMMER:
             res = std::make_unique<HmmerSearch>(workDir, parent);
+            break;
+        case DIAMOND:
+            res = std::make_unique<DiamondSearch>(workDir, parent);
             break;
     }
 
