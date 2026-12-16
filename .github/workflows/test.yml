@@ -64,10 +64,24 @@ jobs:
       - name: Install graph search tools
         run: |
              if [ "$RUNNER_OS" == "Linux" ]; then
-               sudo apt-get install -y ncbi-blast+ imagemagick minimap2 hmmer diamond
+               sudo apt-get install -y ncbi-blast+ imagemagick minimap2 hmmer
              elif [ "$RUNNER_OS" == "macOS" ]; then
                brew install blast minimap2 hmmer diamond
              fi
+        shell: bash
+
+      # DIAMOND is not packaged for Debian/Ubuntu, so use the upstream static
+      # release tarball, which needs only libc/libm/libdl/libpthread.
+      - name: Install DIAMOND
+        if: runner.os == 'Linux'
+        run: |
+             set -euo pipefail
+             curl -sSfL --retry 3 \
+               -o "$RUNNER_TEMP/diamond-linux64.tar.gz" \
+               "https://github.com/bbuchfink/diamond/releases/download/v2.2.9/diamond-linux64.tar.gz"
+             tar xzf "$RUNNER_TEMP/diamond-linux64.tar.gz" -C "$RUNNER_TEMP"
+             sudo install -m 0755 "$RUNNER_TEMP/diamond" /usr/local/bin/diamond
+             diamond --version
         shell: bash
 
       - name: Configure CMake
