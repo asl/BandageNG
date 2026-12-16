@@ -30,6 +30,7 @@
 #include <QMainWindow>
 #include <QGraphicsScene>
 #include <QMap>
+#include <QPointer>
 #include <QString>
 #include <vector>
 #include <QLineEdit>
@@ -40,6 +41,12 @@ Q_MOC_INCLUDE("graph/debruijnnode.h")
 
 class GraphicsViewZoom;
 class BandageGraphicsScene;
+class QtlBrowserDialog;
+class InfoTextWidget;
+class QAction;
+class QLabel;
+class QPushButton;
+class QSpinBox;
 class DeBruijnNode;
 class DeBruijnEdge;
 class GraphSearchDialog;
@@ -71,6 +78,16 @@ private:
     bool m_drawGraphAfterLoad;
     UiState m_uiState;
     GraphSearchDialog *m_graphSearchDialog;
+    QPointer<QtlBrowserDialog> m_qtlBrowserDialog;
+    QAction *m_qtlExplorerAction = nullptr;
+
+    InfoTextWidget *m_regionInfoText = nullptr;
+    QLabel *m_regionLabel = nullptr;
+    QLineEdit *m_regionLineEdit = nullptr;
+    InfoTextWidget *m_regionContextInfoText = nullptr;
+    QLabel *m_regionContextLabel = nullptr;
+    QSpinBox *m_regionContextSpinBox = nullptr;
+    QPushButton *m_qtlExplorerButton = nullptr;
 
     bool m_alreadyShown;
 
@@ -104,6 +121,7 @@ private:
     void setDepthRangeWidgetVisibility(bool visible);
     void setPathSelectionWidgetVisibility(bool visible);
     void setWalkSelectionWidgetVisibility(bool visible);
+    void setRegionWidgetVisibility(bool visible);
 
     static QByteArray makeStringUrlSafe(QByteArray s);
     std::vector<OrientedNode> addComplementaryNodes(std::vector<OrientedNode> nodes);
@@ -184,6 +202,8 @@ private slots:
     void changeNodeName();
     void changeNodeDepth();
     void openGraphInfoDialog();
+    void openQtlBrowserDialog();
+    void plotGenomicRegion(const QString &regionSpec, int contextBp, int snarlMode);
     void exportGraphLayout();
 
 protected:

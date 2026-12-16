@@ -29,6 +29,8 @@
 #include <QDateTime>
 #include <QStringList>
 
+class AssemblyGraph;
+
 QString getElapsedTime(const QDateTime& start, const QDateTime& end);
 
 QStringList wrapText(QString text, int width, int firstLineIndent, int laterLineIndent);
@@ -53,5 +55,6 @@ class GraphLayoutWorker;
 void attachLayoutProgress(GraphLayoutWorker &worker, QTextStream &out);
 void writeTextError(QTextStream &out, bandage::Error err);
 void getOnlineHelpMessage(QStringList *text);
+bool checkUnslicedGbzError(const AssemblyGraph &graph, QTextStream &err);
 
 #endif // COMMANDCOMMANDLINEFUNCTIONS_H
