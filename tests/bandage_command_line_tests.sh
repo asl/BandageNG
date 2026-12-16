@@ -425,7 +425,13 @@ fi
 check_querypaths_tsv minimap2 "$bandagepath" querypaths inputs/test_search.gfa inputs/test_search_nucl.fasta tmp/qp --searcher minimap2 --searchp="-x sr --for-only"
 check_querypaths_tsv hmmer "$bandagepath" querypaths inputs/test_search.gfa tmp/nucl.hmm tmp/qp --searcher hmmer --maxevprod off
 rm -f tmp/nucl.hmm tmp/nucl.sto
-check_querypaths_tsv diamond "$bandagepath" querypaths inputs/test_diamond.gfa inputs/test_diamond.fasta tmp/qp --searcher diamond
+if command -v diamond >/dev/null; then
+    check_querypaths_tsv diamond "$bandagepath" querypaths inputs/test_diamond.gfa inputs/test_diamond.fasta tmp/qp --searcher diamond
+else
+    # DIAMOND is installed from a release tarball on Linux and from Homebrew on
+    # macOS; skip rather than fail where it is absent.
+    echo "SKIP: querypaths diamond (diamond not found on PATH)"
+fi
 
 # Fast large-component layout CLI flags and determinism
 test_all "$bandagepath --fastlayoutnodes" 114 "" "--fastlayoutnodes: 1 required INT:INT in [100 - 1000000] missing Run with --help or --helpall for more information."
