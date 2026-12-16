@@ -22,6 +22,8 @@
 #include "assemblygraph.h"
 #include "sequenceutils.h"
 
+#include <thirdparty/seq/aa.hpp>
+
 #include <QRegularExpression>
 #include <QStringList>
 #include <QApplication>
@@ -444,7 +446,11 @@ QByteArray Path::getAAFasta(unsigned shift, QString name) const {
         fasta += " (circular)";
     fasta += "/" + std::to_string(shift);
     fasta += "\n";
-    fasta += utils::addNewlinesToSequence(getPathSequence());
+
+    QByteArray sequence = getPathSequence();
+    if (!sequence.isEmpty())
+        sequence = aa::translate(sequence.data() + shift).c_str();
+    fasta += utils::addNewlinesToSequence(sequence);
 
     return fasta;
 }
