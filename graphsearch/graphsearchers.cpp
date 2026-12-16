@@ -21,6 +21,7 @@
 #include "minimap2/minimap2search.h"
 #include "hmmer/hmmersearch.h"
 #include "diamond/diamondsearch.h"
+#include "mmseqs2/mmseqs2search.h"
 
 #include <memory>
 
@@ -42,6 +43,9 @@ std::unique_ptr<GraphSearch> GraphSearch::get(GraphSearchKind kind,
             break;
         case DIAMOND:
             res = std::make_unique<DiamondSearch>(workDir, parent);
+            break;
+        case MMSEQS2:
+            res = std::make_unique<Mmseqs2Search>(workDir, parent);
             break;
     }
 

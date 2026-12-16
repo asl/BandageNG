@@ -29,6 +29,9 @@
 #include <QProcess>
 #include <QTemporaryFile>
 
+#include <algorithm>
+#include <utility>
+
 using namespace search;
 
 DiamondSearch::DiamondSearch(const QDir &workDir, QObject *parent)
@@ -343,8 +346,15 @@ buildHitsFromDiamondOutput(QString diamondOutput,
         int alignmentLength = alignmentParts[3].toInt();
         int numberMismatches = alignmentParts[4].toInt();
         int numberGapOpens = alignmentParts[5].toInt();
+        // blastx reports query positions on the forward sequence, but in
+        // alignment order: reverse frames arrive with qstart > qend. Those are
+        // still the covered bases (not RC-remapped), so only the order needs
+        // fixing before coverage and path span are computed.
         int queryStart = alignmentParts[6].toInt();
         int queryEnd = alignmentParts[7].toInt();
+        if (queryStart > queryEnd)
+            std::swap(queryStart, queryEnd);
+
         int nodeStart = alignmentParts[8].toInt();
         int nodeEnd = alignmentParts[9].toInt();
         SciNot eValue(alignmentParts[10]);
@@ -352,6 +362,11 @@ buildHitsFromDiamondOutput(QString diamondOutput,
 
         Query *query = queries.getQueryFromName(queryName);
         if (query == nullptr)
+            continue;
+
+        queryStart = std::clamp(queryStart, 1, int(query->getLength()));
+        queryEnd = std::clamp(queryEnd, 1, int(query->getLength()));
+        if (queryStart > queryEnd)
             continue;
 
         // Check the user-defined filters.

@@ -527,7 +527,7 @@
          </size>
         </property>
         <property name="toolTip">
-         <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;Click this to conduct search for the above queries on the graph nodes.&lt;br/&gt;&lt;br/&gt;The exact command depends on the selected search tool and on the type of each query.  With BLAST selected and no parameters added above, this will run:&lt;br/&gt;blastn -query queries.fasta -db all_nodes.fasta -outfmt 6&lt;br/&gt;&lt;br/&gt;If, for example, '-evalue 0.01' was entered in the above parameters field, then this will run: &lt;br/&gt;blastn -query queries.fasta -db all_nodes.fasta -outfmt 6 -evalue 0.01&lt;br/&gt;&lt;br/&gt;For protein queries, tblastn will be used instead of blastn.&lt;br/&gt;&lt;br/&gt;The other search tools run their own commands: minimap2 with the graph and the queries as its targets; HMMER with nhmmer for nucleotide queries and hmmsearch for protein ones; DIAMOND with blastx for nucleotide queries and blastp for protein ones, against the graph's translated sequences.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
+         <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;Click this to conduct search for the above queries on the graph nodes.&lt;br/&gt;&lt;br/&gt;The exact command depends on the selected search tool and on the type of each query.  With BLAST selected and no parameters added above, this will run:&lt;br/&gt;blastn -query queries.fasta -db all_nodes.fasta -outfmt 6&lt;br/&gt;&lt;br/&gt;If, for example, '-evalue 0.01' was entered in the above parameters field, then this will run: &lt;br/&gt;blastn -query queries.fasta -db all_nodes.fasta -outfmt 6 -evalue 0.01&lt;br/&gt;&lt;br/&gt;For protein queries, tblastn will be used instead of blastn.&lt;br/&gt;&lt;br/&gt;The other search tools run their own commands: minimap2 with the graph and the queries as its targets; HMMER with nhmmer for nucleotide queries and hmmsearch for protein ones; DIAMOND with blastx for nucleotide queries and blastp for protein ones, against the graph's translated sequences; MMseqs2 with easy-search against the graph's translated sequences, using a translated search for nucleotide queries and a protein search for protein ones.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
         </property>
        </widget>
       </item>
@@ -567,6 +567,11 @@
      <item>
       <property name="text">
        <string>DIAMOND</string>
+      </property>
+     </item>
+     <item>
+      <property name="text">
+       <string>MMseqs2</string>
       </property>
      </item>
     </widget>
