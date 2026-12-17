@@ -22,12 +22,19 @@
 #include "program/scinot.h"
 
 #include <QString>
+#include <utility>
 #include <vector>
 
 class DeBruijnNode;
 
 namespace search {
     class Query;
+
+    // 1-based inclusive AA coords on a frame-shifted translation → 1-based
+    // inclusive nucleotide coords on the node/path. Orders aaStart/aaEnd first
+    // so inverted subject intervals cannot feed RC path remapping.
+    std::pair<int, int> proteinHitToNucleotide(int aaStart, int aaEnd,
+                                               unsigned shift);
 
     class Hit {
     public:

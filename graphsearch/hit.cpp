@@ -22,7 +22,18 @@
 #include "graph/debruijnnode.h"
 #include "graph/sequenceutils.h"
 
+#include <utility>
+
 using namespace search;
+
+std::pair<int, int> search::proteinHitToNucleotide(int aaStart, int aaEnd,
+                                                   unsigned shift) {
+    if (aaStart > aaEnd)
+        std::swap(aaStart, aaEnd);
+    const int nucleotideStart = (aaStart - 1) * 3 + int(shift) + 1;
+    const int nucleotideEnd = aaEnd * 3 + int(shift);
+    return {nucleotideStart, nucleotideEnd};
+}
 
 Hit::Hit(Query *query, OrientedNode node,
          double percentIdentity, int alignmentLength,

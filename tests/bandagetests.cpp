@@ -216,6 +216,7 @@ private slots:
     void gfaTagsAndCsvColours();
     void nodeColorers();
     void hitAnnotationCoordinates();
+    void proteinHitCoordinates();
     void minimap2Search();
     void hmmerSearch();
     void diamondSearch();
@@ -3590,6 +3591,16 @@ void BandageTests::hitAnnotationCoordinates() {
     delete query;
 }
 
+void BandageTests::proteinHitCoordinates() {
+    QCOMPARE(search::proteinHitToNucleotide(1, 1, 0), std::make_pair(1, 3));
+    QCOMPARE(search::proteinHitToNucleotide(1, 23, 0), std::make_pair(1, 69));
+    QCOMPARE(search::proteinHitToNucleotide(1, 23, 1), std::make_pair(2, 70));
+    QCOMPARE(search::proteinHitToNucleotide(1, 23, 2), std::make_pair(3, 71));
+    // Inverted AA intervals are ordered before conversion.
+    QCOMPARE(search::proteinHitToNucleotide(23, 1, 0), std::make_pair(1, 69));
+    QCOMPARE(search::proteinHitToNucleotide(2, 2, 0), std::make_pair(4, 6));
+}
+
 static QString buildHmm(const QString &stoPath, const QString &hmmPath,
                           const QByteArray &stockholm, const QString &alphabet) {
     if (!writeTextFile(stoPath, stockholm))
@@ -3751,17 +3762,21 @@ void BandageTests::diamondSearch() {
     QCOMPARE(protQuery->getSequenceType(), search::PROTEIN);
     QVERIFY2(protQuery->hitCount() > 0, "blastp produced no hits");
     bool proteinHit = false;
+    bool frame0Hit = false;
     for (const auto &hit : protQuery->getHits()) {
         QVERIFY(hit->m_node == node || hit->m_node == node.reverse());
-        // 23 amino acids map onto 69 nucleotides starting at the frame offset.
-        QVERIFY(hit->m_nodeEnd - hit->m_nodeStart + 1 >= 67);
+        // 23 amino acids span exactly 69 nucleotides once the last codon is included.
+        QCOMPARE(hit->m_nodeEnd - hit->m_nodeStart + 1, 69);
         QVERIFY(hit->m_nodeEnd <= sequence.size());
         QVERIFY(hit->m_queryStart <= hit->m_queryEnd);
         QVERIFY(hit->getQueryCoverageFraction() >= 0.0);
         QVERIFY(hit->getQueryCoverageFraction() <= 1.0);
+        if (hit->m_node == node && hit->m_nodeStart == 1 && hit->m_nodeEnd == 69)
+            frame0Hit = true;
         proteinHit = true;
     }
     QVERIFY(proteinHit);
+    QVERIFY2(frame0Hit, "expected a frame-0 hit covering nucleotides 1..69 on s+");
 
     // A bit score threshold above anything the 23-aa alignment can reach
     // should reject the hit.
@@ -3839,14 +3854,18 @@ void BandageTests::mmseqs2Search() {
     QVERIFY(protQuery != nullptr);
     QCOMPARE(protQuery->getSequenceType(), search::PROTEIN);
     QVERIFY2(protQuery->hitCount() > 0, "the protein search produced no hits");
+    bool frame0Hit = false;
     for (const auto &hit : protQuery->getHits()) {
         QVERIFY(hit->m_node == node || hit->m_node == node.reverse());
-        QVERIFY(hit->m_nodeEnd - hit->m_nodeStart + 1 >= 67);
+        QCOMPARE(hit->m_nodeEnd - hit->m_nodeStart + 1, 69);
         QVERIFY(hit->m_nodeEnd <= sequence.size());
         QVERIFY(hit->m_queryStart <= hit->m_queryEnd);
         QVERIFY(hit->getQueryCoverageFraction() >= 0.0);
         QVERIFY(hit->getQueryCoverageFraction() <= 1.0);
+        if (hit->m_node == node && hit->m_nodeStart == 1 && hit->m_nodeEnd == 69)
+            frame0Hit = true;
     }
+    QVERIFY2(frame0Hit, "expected a frame-0 hit covering nucleotides 1..69 on s+");
     QVERIFY(protQuery->fractionCoveredByHits() >= 0.0);
     QVERIFY(protQuery->fractionCoveredByHits() <= 1.0);
 
