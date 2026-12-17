@@ -18,19 +18,15 @@
 
 #include "diamondsearch.h"
 
+#include "graphsearch/common.h"
 #include "program/settings.h"
 
 #include "graph/assemblygraph.h"
-#include "graphsearch/query.h"
-#include "io/fileutils.h"
 #include "program/globals.h"
 
 #include <QDir>
 #include <QProcess>
 #include <QTemporaryFile>
-
-#include <algorithm>
-#include <utility>
 
 using namespace search;
 
@@ -64,26 +60,9 @@ QString DiamondSearch::buildDatabase(const AssemblyGraph &graph, bool includePat
 
     {
         QTextStream out(&file);
-        for (OrientedNode node : graph.oriented_nodes()) {
-            if (m_cancelBuildDatabase)
-                break;
-            for (unsigned shift = 0; shift < 3; ++shift)
-                out << node.getAAFasta(shift, true, false, false);
-        }
-        if (m_cancelBuildDatabase)
+        if (!writeThreeFrameAaFasta(out, graph, includePaths,
+                                    [this] { return m_cancelBuildDatabase; }))
             return (m_lastError = "Build cancelled.");
-
-        if (includePaths) {
-            std::string key;
-            for (auto it = graph.m_deBruijnGraphPaths.begin(); it != graph.m_deBruijnGraphPaths.end(); ++it) {
-                if (m_cancelBuildDatabase)
-                    return (m_lastError = "Build cancelled.");
-
-                it.key(key);
-                for (unsigned shift = 0; shift < 3; ++shift)
-                    out << it.value().getAAFasta(shift, key.c_str());
-            }
-        }
     }
 
     // Make sure the graph has sequences
@@ -125,20 +104,6 @@ QString DiamondSearch::doSearch(QString extraParameters) {
     return doSearch(queries(), extraParameters);
 }
 
-static void writeQueryFile(QFile *file,
-                           const Queries &queries,
-                           QuerySequenceType sequenceType) {
-    QTextStream out(file);
-    for (const auto *query: queries.queries()) {
-        if (query->getSequenceType() != sequenceType)
-            continue;
-
-        out << '>' << query->getName() << '\n'
-            << query->getSequence()
-            << '\n';
-    }
-}
-
 QString DiamondSearch::runOneDiamondSearch(QuerySequenceType sequenceType,
                                            const Queries &queries,
                                            const QString &extraParameters,
@@ -151,7 +116,7 @@ QString DiamondSearch::runOneDiamondSearch(QuerySequenceType sequenceType,
         return "";
     }
 
-    writeQueryFile(&tmpFile, queries, sequenceType);
+    writeFastaQueries(tmpFile, queries, sequenceType);
     tmpFile.flush();
 
     QStringList diamondOptions;
@@ -188,10 +153,6 @@ QString DiamondSearch::runOneDiamondSearch(QuerySequenceType sequenceType,
     return diamondOutput;
 }
 
-static std::pair<NodeHits, PathHits>
-buildHitsFromDiamondOutput(QString diamondOutput,
-                           Queries &queries);
-
 QString DiamondSearch::doSearch(Queries &queries, QString extraParameters) {
     GraphSearchFinishedRAII watcher(this);
 
@@ -223,7 +184,8 @@ QString DiamondSearch::doSearch(Queries &queries, QString extraParameters) {
         return (m_lastError = "DIAMOND search cancelled");
 
     // If the code got here, then the search completed successfully.
-    auto [nodeHits, pathHits] = buildHitsFromDiamondOutput(diamondOutput, queries);
+    auto [nodeHits, pathHits] =
+            buildHitsFromBlastTabular(diamondOutput, queries, TabularSubjectMode::TranslatedFrame);
     queries.addNodeHits(nodeHits);
     queries.findQueryPaths();
     queries.addPathHits(pathHits);
@@ -256,27 +218,7 @@ QString DiamondSearch::doAutoGraphSearch(const AssemblyGraph &graph, QString que
 //This function returns the number of queries loaded from the FASTA file.
 int DiamondSearch::loadQueriesFromFile(QString fullFileName) {
     m_lastError = "";
-    int queriesBefore = int(getQueryCount());
-
-    std::vector<QString> queryNames;
-    std::vector<QByteArray> querySequences;
-    if (!utils::readFastxFile(fullFileName, queryNames, querySequences)) {
-        m_lastError = "Failed to parse FASTA file: " + fullFileName;
-        return 0;
-    }
-
-    for (size_t i = 0; i < queryNames.size(); ++i) {
-        //We only use the part of the query name up to the first space.
-        QStringList queryNameParts = queryNames[i].split(" ");
-        QString queryName;
-        if (!queryNameParts.empty())
-            queryName = cleanQueryName(queryNameParts[0]);
-
-        addQuery(new Query(queryName, querySequences[i]));
-    }
-
-    int queriesAfter = int(getQueryCount());
-    return queriesAfter - queriesBefore;
+    return loadFastaQueries(*this, fullFileName, &m_lastError);
 }
 
 void DiamondSearch::cancelDatabaseBuild() {
@@ -295,142 +237,4 @@ void DiamondSearch::cancelSearch() {
     m_cancelSearch = true;
     if (m_doSearch)
         m_doSearch->kill();
-}
-
-// FIXME: Factor out common functionality
-static QString getNodeNameFromString(const QString &nodeString) {
-    QStringList nodeStringParts = nodeString.split("_");
-
-    // The node string format should look like this:
-    // NODE_nodename_length_123_cov_1.23
-    if (nodeStringParts.size() < 6)
-        return "";
-
-    if (nodeStringParts.size() == 6)
-        return nodeStringParts[1];
-
-    // If the code got here, there are more than 6 parts.  This means there are
-    // underscores in the node name (happens a lot with Trinity graphs).  So we
-    // need to pull out the parts which constitute the name.
-    int underscoreCount = nodeStringParts.size() - 6;
-    QString nodeName = "";
-    for (int i = 0; i <= underscoreCount; ++i) {
-        nodeName += nodeStringParts[1+i];
-        if (i < underscoreCount)
-            nodeName += "_";
-    }
-
-    return nodeName;
-}
-
-// This function uses the contents of diamondOutput (the raw output from the
-// DIAMOND search) to construct the Hit objects.
-// It looks at the filters to possibly exclude hits which fail to meet user-
-// defined thresholds.
-static std::pair<NodeHits, PathHits>
-buildHitsFromDiamondOutput(QString diamondOutput,
-                           Queries &queries) {
-    NodeHits nodeHits; PathHits pathHits;
-
-    QStringList diamondHitList = diamondOutput.split("\n", Qt::SkipEmptyParts);
-
-    for (const auto &hitString : diamondHitList) {
-        QStringList alignmentParts = hitString.split('\t');
-
-        if (alignmentParts.size() < 12)
-            continue;
-
-        QString queryName = alignmentParts[0];
-        QString nodeLabel = alignmentParts[1];
-        double percentIdentity = alignmentParts[2].toDouble();
-        int alignmentLength = alignmentParts[3].toInt();
-        int numberMismatches = alignmentParts[4].toInt();
-        int numberGapOpens = alignmentParts[5].toInt();
-        // blastx reports query positions on the forward sequence, but in
-        // alignment order: reverse frames arrive with qstart > qend. Those are
-        // still the covered bases (not RC-remapped), so only the order needs
-        // fixing before coverage and path span are computed.
-        int queryStart = alignmentParts[6].toInt();
-        int queryEnd = alignmentParts[7].toInt();
-        if (queryStart > queryEnd)
-            std::swap(queryStart, queryEnd);
-
-        int nodeStart = alignmentParts[8].toInt();
-        int nodeEnd = alignmentParts[9].toInt();
-        SciNot eValue(alignmentParts[10]);
-        double bitScore = alignmentParts[11].toDouble();
-
-        Query *query = queries.getQueryFromName(queryName);
-        if (query == nullptr)
-            continue;
-
-        queryStart = std::clamp(queryStart, 1, int(query->getLength()));
-        queryEnd = std::clamp(queryEnd, 1, int(query->getLength()));
-        if (queryStart > queryEnd)
-            continue;
-
-        // Check the user-defined filters.
-        if (g_settings->identityFilter.on &&
-            percentIdentity < g_settings->identityFilter)
-            continue;
-
-        if (g_settings->evalueFilter.on &&
-            eValue > g_settings->evalueFilter)
-            continue;
-
-        if (g_settings->bitScoreFilter.on &&
-            bitScore < g_settings->bitScoreFilter)
-            continue;
-
-        if (g_settings->alignmentLengthFilter.on &&
-            alignmentLength < g_settings->alignmentLengthFilter)
-            continue;
-
-        if (g_settings->queryCoverageFilter.on) {
-            double hitCoveragePercentage = 100.0 * Hit::getQueryCoverageFraction(query,
-                                                                                 queryStart, queryEnd);
-            if (hitCoveragePercentage < g_settings->queryCoverageFilter)
-                continue;
-        }
-
-        // The subject label carries the reading frame as a "/N" suffix, which
-        // must be removed before the label can be matched against the graph.
-        bool frameOk = false;
-        unsigned shift = nodeLabel.last(1).toUInt(&frameOk);
-        if (!frameOk || shift > 2)
-            continue;
-
-        const QString nodeLabelWithoutFrame = nodeLabel.chopped(2);
-
-        auto signedName = getNodeNameFromString(nodeLabelWithoutFrame).toStdString();
-        auto nodeIt = g_assemblyGraph->m_deBruijnGraphNodes.find(signedName);
-        if (nodeIt != g_assemblyGraph->m_deBruijnGraphNodes.end()) {
-            // Only save DIAMOND hits that are on forward strands.
-            if (nodeStart > nodeEnd)
-                continue;
-
-            const auto [nucleotideStart, nucleotideEnd] =
-                    proteinHitToNucleotide(nodeStart, nodeEnd, shift);
-
-            nodeHits.emplace_back(query,
-                                  new Hit(query, orientationOf(signedName, nodeIt.value()),
-                                          percentIdentity, alignmentLength,
-                                          numberMismatches, numberGapOpens,
-                                          queryStart, queryEnd,
-                                          nucleotideStart, nucleotideEnd,
-                                          eValue, bitScore));
-        }
-
-        auto pathIt = g_assemblyGraph->m_deBruijnGraphPaths.find(nodeLabelWithoutFrame.toStdString());
-        if (pathIt != g_assemblyGraph->m_deBruijnGraphPaths.end()) {
-            const auto [nucleotideStart, nucleotideEnd] =
-                    proteinHitToNucleotide(nodeStart, nodeEnd, shift);
-
-            pathHits.emplace_back(query, &pathIt.value(),
-                                  Path::MappingRange{queryStart, queryEnd,
-                                                     nucleotideStart, nucleotideEnd});
-        }
-    }
-
-    return { nodeHits, pathHits };
 }

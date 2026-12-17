@@ -19,6 +19,7 @@
 #include "hmmersearch.h"
 
 #include "graph/debruijnnode.h"
+#include "graphsearch/common.h"
 #include "graphsearch/query.h"
 #include "program/globals.h"
 #include "program/settings.h"
@@ -115,28 +116,9 @@ QString HmmerSearch::buildDatabase(const AssemblyGraph &graph, bool includePaths
             return (m_lastError = "Failed to open: " + file.fileName());
 
         QTextStream out(&file);
-
-        for (OrientedNode node : graph.oriented_nodes()) {
-            if (m_cancelBuildDatabase)
-                break;
-            for (unsigned shift = 0; shift < 3; ++shift)
-                out << node.getAAFasta(shift, true, false, false);
-        }
-        if (m_cancelBuildDatabase)
+        if (!writeThreeFrameAaFasta(out, graph, includePaths,
+                                    [this] { return m_cancelBuildDatabase; }))
             return (m_lastError = "Build cancelled.");
-
-        if (includePaths) {
-            std::string key;
-            for (auto it = graph.m_deBruijnGraphPaths.begin(); it != graph.m_deBruijnGraphPaths.end(); ++it) {
-                if (m_cancelBuildDatabase)
-                    return (m_lastError = "Build cancelled.");
-
-                it.key(key);
-                for (unsigned shift = 0; shift < 3; ++shift)
-                    out << it.value().getAAFasta(shift, key.c_str());
-            }
-        }
-
     }
 
     return m_lastError;
@@ -157,32 +139,6 @@ static void writeQueryFile(QFile *file,
         out << query->getAuxData()
             << "//\n";
     }
-}
-
-// FIXME: Factor out common functionality
-static QString getNodeNameFromString(const QString &nodeString) {
-    QStringList nodeStringParts = nodeString.split("_");
-
-    // The node string format should look like this:
-    // NODE_nodename_length_123_cov_1.23
-    if (nodeStringParts.size() < 6)
-        return "";
-
-    if (nodeStringParts.size() == 6)
-        return nodeStringParts[1];
-
-    // If the code got here, there are more than 6 parts.  This means there are
-    // underscores in the node name (happens a lot with Trinity graphs).  So we
-    // need to pull out the parts which constitute the name.
-    int underscoreCount = nodeStringParts.size() - 6;
-    QString nodeName = "";
-    for (int i = 0; i <= underscoreCount; ++i) {
-        nodeName += nodeStringParts[1+i];
-        if (i < underscoreCount)
-            nodeName += "_";
-    }
-
-    return nodeName;
 }
 
 static std::pair<NodeHits, PathHits>
@@ -402,7 +358,7 @@ buildHitsFromTblOut(QString hmmerOutput,
                 continue;
         }
 
-        const std::string signedName = getNodeNameFromString(nodeLabel).toStdString();
+        const std::string signedName = nodeNameFromFastaLabel(nodeLabel).toStdString();
         auto nodeIt = g_assemblyGraph->m_deBruijnGraphNodes.find(signedName);
         if (nodeIt != g_assemblyGraph->m_deBruijnGraphNodes.end()) {
             // Only save hits that are on forward strands.
@@ -484,7 +440,7 @@ buildHitsFromDomTblOut(QString hmmerOutput,
                 continue;
         }
 
-        const std::string signedName = getNodeNameFromString(nodeLabel).toStdString();
+        const std::string signedName = nodeNameFromFastaLabel(nodeLabel).toStdString();
         auto nodeIt = g_assemblyGraph->m_deBruijnGraphNodes.find(signedName);
         if (nodeIt != g_assemblyGraph->m_deBruijnGraphNodes.end()) {
             // Only save hits that are on forward strands.

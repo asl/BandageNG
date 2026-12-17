@@ -18,16 +18,17 @@
 
 #include "minimap2search.h"
 
+#include "graphsearch/common.h"
 #include "graphsearch/graphsearch.h"
+#include "graphsearch/hit.h"
+#include "program/globals.h"
 #include "program/settings.h"
 
 #include "graph/assemblygraph.h"
-#include "io/fileutils.h"
 
 #include <QDir>
 #include <QProcess>
 #include <QTemporaryFile>
-#include <cmath>
 
 using namespace search;
 
@@ -99,42 +100,6 @@ QString Minimap2Search::doSearch(QString extraParameters) {
     return doSearch(queries(), extraParameters);
 }
 
-static void writeQueryFile(QFile *file,
-                           const Queries &queries) {
-    QTextStream out(file);
-    for (const auto *query: queries.queries()) {
-        out << '>' << query->getName() << '\n'
-            << query->getSequence()
-            << '\n';
-    }
-}
-
-// FIXME: Factor out common functionality
-static QString getNodeNameFromString(const QString &nodeString) {
-    QStringList nodeStringParts = nodeString.split("_");
-
-    // The node string format should look like this:
-    // NODE_nodename_length_123_cov_1.23
-    if (nodeStringParts.size() < 6)
-        return "";
-
-    if (nodeStringParts.size() == 6)
-        return nodeStringParts[1];
-
-    // If the code got here, there are more than 6 parts.  This means there are
-    // underscores in the node name (happens a lot with Trinity graphs).  So we
-    // need to pull out the parts which constitute the name.
-    int underscoreCount = nodeStringParts.size() - 6;
-    QString nodeName = "";
-    for (int i = 0; i <= underscoreCount; ++i) {
-        nodeName += nodeStringParts[1+i];
-        if (i < underscoreCount)
-            nodeName += "_";
-    }
-
-    return nodeName;
-}
-
 static std::pair<NodeHits, PathHits>
 buildHitsFromPAF(const QString &PAF,
                  Queries &queries) {
@@ -171,7 +136,7 @@ buildHitsFromPAF(const QString &PAF,
                 continue;
         }
 
-        const std::string signedName = getNodeNameFromString(nodeLabel).toStdString();
+        const std::string signedName = nodeNameFromFastaLabel(nodeLabel).toStdString();
         auto nodeIt = g_assemblyGraph->m_deBruijnGraphNodes.find(signedName);
         if (nodeIt != g_assemblyGraph->m_deBruijnGraphNodes.end()) {
             if (!strand)
@@ -217,7 +182,7 @@ QString Minimap2Search::doSearch(Queries &queries, QString extraParameters) {
     if (!tmpFile.open())
         return (m_lastError = "Failed to create temporary query file");
 
-    writeQueryFile(&tmpFile, queries);
+    writeFastaQueries(tmpFile, queries);
     tmpFile.flush();
 
     QStringList minimap2Options;
@@ -285,27 +250,7 @@ QString Minimap2Search::doAutoGraphSearch(const AssemblyGraph &graph, QString qu
 //This function returns the number of queries loaded from the FASTA file.
 int Minimap2Search::loadQueriesFromFile(QString fullFileName) {
     m_lastError = "";
-    int queriesBefore = int(getQueryCount());
-
-    std::vector<QString> queryNames;
-    std::vector<QByteArray> querySequences;
-    if (!utils::readFastxFile(fullFileName, queryNames, querySequences)) {
-        m_lastError = "Failed to parse FASTA file: " + fullFileName;
-        return 0;
-    }
-
-    for (size_t i = 0; i < queryNames.size(); ++i) {
-        //We only use the part of the query name up to the first space.
-        QStringList queryNameParts = queryNames[i].split(" ");
-        QString queryName;
-        if (!queryNameParts.empty())
-            queryName = cleanQueryName(queryNameParts[0]);
-
-        addQuery(new Query(queryName, querySequences[i]));
-    }
-
-    int queriesAfter = int(getQueryCount());
-    return queriesAfter - queriesBefore;
+    return loadFastaQueries(*this, fullFileName, &m_lastError);
 }
 
 void Minimap2Search::cancelDatabaseBuild() {
