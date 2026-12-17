@@ -409,10 +409,8 @@ buildHitsFromDiamondOutput(QString diamondOutput,
             if (nodeStart > nodeEnd)
                 continue;
 
-            // The coordinates are in the translated subject, so convert them
-            // back to nucleotide positions within the node.
-            const int nucleotideStart = (nodeStart - 1) * 3 + shift + 1;
-            const int nucleotideEnd = (nodeEnd - 1) * 3 + shift + 1;
+            const auto [nucleotideStart, nucleotideEnd] =
+                    proteinHitToNucleotide(nodeStart, nodeEnd, shift);
 
             nodeHits.emplace_back(query,
                                   new Hit(query, orientationOf(signedName, nodeIt.value()),
@@ -425,8 +423,8 @@ buildHitsFromDiamondOutput(QString diamondOutput,
 
         auto pathIt = g_assemblyGraph->m_deBruijnGraphPaths.find(nodeLabelWithoutFrame.toStdString());
         if (pathIt != g_assemblyGraph->m_deBruijnGraphPaths.end()) {
-            const int nucleotideStart = (nodeStart - 1) * 3 + shift + 1;
-            const int nucleotideEnd = (nodeEnd - 1) * 3 + shift + 1;
+            const auto [nucleotideStart, nucleotideEnd] =
+                    proteinHitToNucleotide(nodeStart, nodeEnd, shift);
 
             pathHits.emplace_back(query, &pathIt.value(),
                                   Path::MappingRange{queryStart, queryEnd,

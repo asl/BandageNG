@@ -496,15 +496,15 @@ buildHitsFromDomTblOut(QString hmmerOutput,
             if (!ok || shift > 2)
                 continue;
 
-            nodeStart = (nodeStart - 1) * 3 + shift + 1;
-            nodeEnd = (nodeEnd - 1) * 3 + shift + 1;
+            const auto [nucleotideStart, nucleotideEnd] =
+                    proteinHitToNucleotide(nodeStart, nodeEnd, shift);
 
             nodeHits.emplace_back(query,
                                   new Hit(query, orientationOf(signedName, nodeIt.value()),
                                           -1, alignmentLength,
                                           -1, -1,
                                           queryStart, queryEnd,
-                                          nodeStart, nodeEnd,
+                                          nucleotideStart, nucleotideEnd,
                                           eValue, bitScore));
         }
 
@@ -515,13 +515,12 @@ buildHitsFromDomTblOut(QString hmmerOutput,
             if (!ok || shift > 2)
                 continue;
 
-            nodeStart = (nodeStart - 1) * 3 + shift + 1;
-            nodeEnd = (nodeEnd - 1) * 3 + shift + 1;
-
+            const auto [nucleotideStart, nucleotideEnd] =
+                    proteinHitToNucleotide(nodeStart, nodeEnd, shift);
 
             pathHits.emplace_back(query, &pathIt.value(),
                                   Path::MappingRange{queryStart, queryEnd,
-                                                     nodeStart, nodeEnd});
+                                                     nucleotideStart, nucleotideEnd});
         }
 
     }
