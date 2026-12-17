@@ -19,18 +19,14 @@
 
 #include "blastsearch.h"
 
+#include "graphsearch/common.h"
 #include "program/settings.h"
 
 #include "graph/assemblygraph.h"
-#include "io/fileutils.h"
 
 #include <QDir>
 #include <QProcess>
 #include <QTemporaryFile>
-
-#include <algorithm>
-#include <cmath>
-#include <utility>
 
 using namespace search;
 
@@ -131,20 +127,6 @@ QString BlastSearch::doSearch(QString extraParameters) {
     return doSearch(queries(), extraParameters);
 }
 
-static void writeQueryFile(QFile *file,
-                           const Queries &queries,
-                           QuerySequenceType sequenceType) {
-    QTextStream out(file);
-    for (const auto *query: queries.queries()) {
-        if (query->getSequenceType() != sequenceType)
-            continue;
-
-        out << '>' << query->getName() << '\n'
-            << query->getSequence()
-            << '\n';
-    }
-}
-
 QString BlastSearch::runOneBlastSearch(QuerySequenceType sequenceType,
                                        const Queries &queries,
                                        const QString &extraParameters,
@@ -157,7 +139,7 @@ QString BlastSearch::runOneBlastSearch(QuerySequenceType sequenceType,
         return "";
     }
 
-    writeQueryFile(&tmpFile, queries, sequenceType);
+    writeFastaQueries(tmpFile, queries, sequenceType);
 
     QStringList blastOptions;
     blastOptions << "-query" << tmpFile.fileName()
@@ -193,10 +175,6 @@ QString BlastSearch::runOneBlastSearch(QuerySequenceType sequenceType,
     return blastOutput;
 }
 
-static std::pair<NodeHits, PathHits>
-buildHitsFromBlastOutput(QString blastOutput,
-                         Queries &queries);
-
 QString BlastSearch::doSearch(Queries &queries, QString extraParameters) {
     GraphSearchFinishedRAII watcher(this);
 
@@ -228,7 +206,8 @@ QString BlastSearch::doSearch(Queries &queries, QString extraParameters) {
         return (m_lastError = "BLAST search cancelled");
 
     // If the code got here, then the search completed successfully.
-    auto [nodeHits, pathHits] = buildHitsFromBlastOutput(blastOutput, queries);
+    auto [nodeHits, pathHits] =
+            buildHitsFromBlastTabular(blastOutput, queries, TabularSubjectMode::Nucleotide);
     queries.addNodeHits(nodeHits);
     queries.findQueryPaths();
     queries.addPathHits(pathHits);
@@ -261,27 +240,7 @@ QString BlastSearch::doAutoGraphSearch(const AssemblyGraph &graph, QString queri
 //This function returns the number of queries loaded from the FASTA file.
 int BlastSearch::loadQueriesFromFile(QString fullFileName) {
     m_lastError = "";
-    int queriesBefore = int(getQueryCount());
-
-    std::vector<QString> queryNames;
-    std::vector<QByteArray> querySequences;
-    if (!utils::readFastxFile(fullFileName, queryNames, querySequences)) {
-        m_lastError = "Failed to parse FASTA file: " + fullFileName;
-        return 0;
-    }
-
-    for (size_t i = 0; i < queryNames.size(); ++i) {
-        //We only use the part of the query name up to the first space.
-        QStringList queryNameParts = queryNames[i].split(" ");
-        QString queryName;
-        if (!queryNameParts.empty())
-            queryName = cleanQueryName(queryNameParts[0]);
-
-        addQuery(new Query(queryName, querySequences[i]));
-    }
-
-    int queriesAfter = int(getQueryCount());
-    return queriesAfter - queriesBefore;
+    return loadFastaQueries(*this, fullFileName, &m_lastError);
 }
 
 void BlastSearch::cancelDatabaseBuild() {
@@ -304,127 +263,4 @@ void BlastSearch::cancelSearch() {
 
 QString BlastSearch::annotationGroupName() const {
     return g_settings->blastAnnotationGroupName;
-}
-
-static QString getNodeNameFromString(const QString &nodeString) {
-    QStringList nodeStringParts = nodeString.split("_");
-
-    // The node string format should look like this:
-    // NODE_nodename_length_123_cov_1.23
-    if (nodeStringParts.size() < 6)
-        return "";
-
-    if (nodeStringParts.size() == 6)
-        return nodeStringParts[1];
-
-    // If the code got here, there are more than 6 parts.  This means there are
-    // underscores in the node name (happens a lot with Trinity graphs).  So we
-    // need to pull out the parts which constitute the name.
-    int underscoreCount = nodeStringParts.size() - 6;
-    QString nodeName = "";
-    for (int i = 0; i <= underscoreCount; ++i) {
-        nodeName += nodeStringParts[1+i];
-        if (i < underscoreCount)
-            nodeName += "_";
-    }
-
-    return nodeName;
-}
-
-// This function uses the contents of blastOutput (the raw output from the
-// BLAST search) to construct the Hit objects.
-// It looks at the filters to possibly exclude hits which fail to meet user-
-// defined thresholds.
-static std::pair<NodeHits, PathHits>
-buildHitsFromBlastOutput(QString blastOutput,
-                         Queries &queries) {
-    NodeHits nodeHits; PathHits pathHits;
-
-    QStringList blastHitList = blastOutput.split("\n", Qt::SkipEmptyParts);
-
-    for (const auto &hitString : blastHitList) {
-        QStringList alignmentParts = hitString.split('\t');
-
-        if (alignmentParts.size() < 12)
-            continue;
-
-        QString queryName = alignmentParts[0];
-        QString nodeLabel = alignmentParts[1];
-        double percentIdentity = alignmentParts[2].toDouble();
-        int alignmentLength = alignmentParts[3].toInt();
-        int numberMismatches = alignmentParts[4].toInt();
-        int numberGapOpens = alignmentParts[5].toInt();
-        // Tabular blastx-style rows report query positions on the forward
-        // sequence but in alignment order, so reverse-frame hits arrive with
-        // qstart > qend. Bandage runs blastn/tblastn (which keep query order),
-        // but normalize anyway: the values are already the covered interval,
-        // not RC-remapped coordinates.
-        int queryStart = alignmentParts[6].toInt();
-        int queryEnd = alignmentParts[7].toInt();
-        if (queryStart > queryEnd)
-            std::swap(queryStart, queryEnd);
-
-        int nodeStart = alignmentParts[8].toInt();
-        int nodeEnd = alignmentParts[9].toInt();
-        SciNot eValue(alignmentParts[10]);
-        double bitScore = alignmentParts[11].toDouble();
-
-        Query *query = queries.getQueryFromName(queryName);
-        if (query == nullptr)
-            continue;
-
-        queryStart = std::clamp(queryStart, 1, int(query->getLength()));
-        queryEnd = std::clamp(queryEnd, 1, int(query->getLength()));
-        if (queryStart > queryEnd)
-            continue;
-
-        // Check the user-defined filters.
-        if (g_settings->identityFilter.on &&
-            percentIdentity < g_settings->identityFilter)
-            continue;
-
-        if (g_settings->evalueFilter.on &&
-            eValue > g_settings->evalueFilter)
-            continue;
-
-        if (g_settings->bitScoreFilter.on &&
-            bitScore < g_settings->bitScoreFilter)
-            continue;
-
-        if (g_settings->alignmentLengthFilter.on &&
-            alignmentLength < g_settings->alignmentLengthFilter)
-            continue;
-
-        if (g_settings->queryCoverageFilter.on) {
-            double hitCoveragePercentage = 100.0 * Hit::getQueryCoverageFraction(query,
-                                                                                 queryStart, queryEnd);
-            if (hitCoveragePercentage < g_settings->queryCoverageFilter)
-                continue;
-        }
-
-        auto signedName = getNodeNameFromString(nodeLabel).toStdString();
-        auto nodeIt = g_assemblyGraph->m_deBruijnGraphNodes.find(signedName);
-        if (nodeIt != g_assemblyGraph->m_deBruijnGraphNodes.end()) {
-            // Only save BLAST hits that are on forward strands.
-            if (nodeStart > nodeEnd)
-                continue;
-
-            nodeHits.emplace_back(query,
-                                  new Hit(query, orientationOf(signedName, nodeIt.value()),
-                                          percentIdentity, alignmentLength,
-                                          numberMismatches, numberGapOpens,
-                                          queryStart, queryEnd,
-                                          nodeStart, nodeEnd, eValue, bitScore));
-        }
-
-        auto pathIt = g_assemblyGraph->m_deBruijnGraphPaths.find(nodeLabel.toStdString());
-        if (pathIt != g_assemblyGraph->m_deBruijnGraphPaths.end()) {
-            pathHits.emplace_back(query, &pathIt.value(),
-                                  Path::MappingRange{queryStart, queryEnd,
-                                                     nodeStart, nodeEnd});
-        }
-
-    }
-
-    return { nodeHits, pathHits };
 }

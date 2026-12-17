@@ -14,6 +14,7 @@ set(LIB_SOURCES
     graphsearch/queries.cpp
     graphsearch/query.cpp
     graphsearch/querypath.cpp
+    graphsearch/common.cpp
     graphsearch/blast/blastsearch.cpp
     graphsearch/minimap2/minimap2search.cpp
     graphsearch/hmmer/hmmersearch.cpp
