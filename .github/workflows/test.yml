@@ -27,19 +27,8 @@ jobs:
       - name: Grab cmake & ninja
         uses: lukka/get-cmake@latest
 
-      - name: Update deps
-        run: |
-             if [ "$RUNNER_OS" == "Linux" ]; then
-               sudo apt-get update
-             elif [ "$RUNNER_OS" == "macOS" ]; then
-               brew update
-             fi
-        shell: bash
-
-      - name: Checkout repository and submodules
+      - name: Checkout repository
         uses: actions/checkout@v7
-        with:
-          submodules: recursive
 
       - name: ccache
         uses: hendrikmuhs/ccache-action@v1.2
@@ -61,17 +50,18 @@ jobs:
           cache-key-prefix: ${{ runner.os }}-QtCache
           version: ${{env.QT_VERSION}}
 
-      - name: Install BLAST
+      - name: Install dependencies
         run: |
              if [ "$RUNNER_OS" == "Linux" ]; then
+               sudo apt-get update
                sudo apt-get install -y ncbi-blast+ imagemagick minimap2 hmmer
              elif [ "$RUNNER_OS" == "macOS" ]; then
-               brew install blast minimap2 hmmer
+               brew install blast minimap2 hmmer imagemagick
              fi
         shell: bash
 
       - name: Configure CMake
-        run: cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DCMAKE_C_COMPILER_LAUNCHER=sccache -D CMAKE_CXX_COMPILER_LAUNCHER=sccache -G Ninja
+        run: cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -G Ninja
 
       - name: Build
         run: cmake --build ${{github.workspace}}/build --config ${{env.BUILD_TYPE}}
@@ -87,7 +77,6 @@ jobs:
              if [ "$RUNNER_OS" == "Linux" ]; then
                ./bandage_command_line_tests.sh ${{github.workspace}}/build/BandageNG
              elif [ "$RUNNER_OS" == "macOS" ]; then
-               brew install imagemagick
                ./bandage_command_line_tests.sh ${{github.workspace}}/build/BandageNG.app/Contents/MacOS/BandageNG
              fi
         shell: bash

@@ -10,3 +10,4 @@ add_library(llvmSupport STATIC
   Support/raw_ostream.cpp
   Support/raw_os_ostream.cpp
 )
+target_include_directories(llvmSupport PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")

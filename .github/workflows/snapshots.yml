@@ -24,8 +24,6 @@ jobs:
 
       - name: '🧰 Checkout'
         uses: actions/checkout@v7
-        with:
-          submodules: recursive
 
       - name: '⚙️ Grab cmake & ninja'
         uses: lukka/get-cmake@latest
@@ -81,8 +79,6 @@ jobs:
 
       - name: '🧰 Checkout'
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
       - name: '⚙️ Grab cmake & ninja'
         uses: lukka/get-cmake@latest
@@ -121,8 +117,6 @@ jobs:
 
       - name: '🧰 Checkout'
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
       - name: '⚙️ Grab cmake & ninja'
         uses: lukka/get-cmake@latest
