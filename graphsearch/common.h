@@ -19,9 +19,11 @@
 
 #include "graphsearch/hits.h"
 #include "graphsearch/query.h"
+#include "program/error.h"
 #include "program/scinot.h"
 
 #include <functional>
+#include <string>
 #include <utility>
 
 #include <QString>
@@ -35,6 +37,11 @@ namespace search {
 class GraphSearch;
 class Queries;
 
+inline bandage::Error searchTextError(std::string title, std::string message) {
+    return bandage::make_error<bandage::TextError>(std::move(title),
+                                                   std::move(message));
+}
+
 // Parse NODE_<name>_length_<n>_cov_<d> (underscores allowed in <name>).
 QString nodeNameFromFastaLabel(const QString &nodeString);
 
@@ -42,8 +49,8 @@ void writeFastaQueries(QFile &file, const Queries &queries,
                        QuerySequenceType sequenceType);
 void writeFastaQueries(QFile &file, const Queries &queries);
 
-// Returns queries added. On parse failure returns 0 and sets *error when non-null.
-int loadFastaQueries(GraphSearch &search, const QString &path, QString *error = nullptr);
+// Returns queries added. On parse failure returns TextError.
+bandage::Expected<int> loadFastaQueries(GraphSearch &search, const QString &path);
 
 enum HitFilterFlag : unsigned {
     FilterIdentity = 1u << 0,

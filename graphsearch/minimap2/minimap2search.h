@@ -35,14 +35,14 @@ public:
     virtual ~Minimap2Search() = default;
 
 
-    QString doAutoGraphSearch(const AssemblyGraph &graph, QString queriesFilename,
-                              bool includePaths = false,
-                              QString extraParameters = "") override;
-    int loadQueriesFromFile(QString fullFileName) override;
-    QString buildDatabase(const AssemblyGraph &graph,
-                          bool includePaths = true) override;
-    QString doSearch(QString extraParameters) override;
-    QString doSearch(search::Queries &queries, QString extraParameters) override;
+    bandage::Error doAutoGraphSearch(const AssemblyGraph &graph, QString queriesFilename,
+                                     bool includePaths = false,
+                                     QString extraParameters = "") override;
+    bandage::Expected<int> loadQueriesFromFile(QString fullFileName) override;
+    bandage::Error buildDatabase(const AssemblyGraph &graph,
+                                 bool includePaths = true) override;
+    bandage::Error doSearch(QString extraParameters) override;
+    bandage::Error doSearch(search::Queries &queries, QString extraParameters) override;
 
     QString name() const override { return "Minimap2"; }
     QString queryFormat() const override { return "FASTA"; }
@@ -53,7 +53,7 @@ public slots:
     void cancelSearch() override;
 
 private:
-    bool findTools();
+    bandage::Error findTools();
 
     bool m_cancelBuildDatabase = false, m_cancelSearch = false;
 

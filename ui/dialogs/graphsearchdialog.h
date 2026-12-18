@@ -123,9 +123,10 @@ private:
     void setUiStep(SearchUiState uiState);
     void clearHits();
 
-    void loadQueriesFromFile(const QString &fullFileName);
-    void buildDatabase(bool separateThread);
-    void runGraphSearches(bool separateThread);
+    // Returns false when a synchronous operation fails (async starts always return true).
+    bool loadQueriesFromFile(const QString &fullFileName);
+    bool buildDatabase(bool separateThread);
+    bool runGraphSearches(bool separateThread);
     void setFilterText();
     void setUiCaptions();
 
@@ -142,9 +143,6 @@ private slots:
     void fillTablesAfterGraphSearch();
     void updateTables();
     void searcherChanged();
-
-    void graphDatabaseBuildFinished(const QString& error);
-    void graphSearchFinished(const QString& error);
 
     void openFiltersDialog();
 

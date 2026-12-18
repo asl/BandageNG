@@ -39,14 +39,14 @@ public:
     virtual ~BlastSearch() = default;
 
 
-    QString doAutoGraphSearch(const AssemblyGraph &graph, QString queriesFilename,
-                              bool includePaths = false,
-                              QString extraParameters = "") override;
-    int loadQueriesFromFile(QString fullFileName) override;
-    QString buildDatabase(const AssemblyGraph &graph,
-                          bool includePaths = true) override;
-    QString doSearch(QString extraParameters) override;
-    QString doSearch(search::Queries &queries, QString extraParameters) override;
+    bandage::Error doAutoGraphSearch(const AssemblyGraph &graph, QString queriesFilename,
+                                     bool includePaths = false,
+                                     QString extraParameters = "") override;
+    bandage::Expected<int> loadQueriesFromFile(QString fullFileName) override;
+    bandage::Error buildDatabase(const AssemblyGraph &graph,
+                                 bool includePaths = true) override;
+    bandage::Error doSearch(QString extraParameters) override;
+    bandage::Error doSearch(search::Queries &queries, QString extraParameters) override;
 
     QString name() const override { return "BLAST"; }
     QString queryFormat() const override { return "FASTA"; }
@@ -57,12 +57,11 @@ public slots:
     void cancelSearch() override;
 
 private:
-    bool findTools();
+    bandage::Error findTools();
 
-    QString runOneBlastSearch(search::QuerySequenceType sequenceType,
-                              const search::Queries &queries,
-                              const QString &extraParameters,
-                              bool &success);
+    bandage::Expected<QString> runOneBlastSearch(search::QuerySequenceType sequenceType,
+                                                 const search::Queries &queries,
+                                                 const QString &extraParameters);
 
     bool m_cancelBuildDatabase = false, m_cancelSearch = false;
     QProcess *m_buildDb = nullptr, *m_doSearch = nullptr;

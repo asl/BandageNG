@@ -35,14 +35,14 @@ public:
     virtual ~HmmerSearch() = default;
 
 
-    QString doAutoGraphSearch(const AssemblyGraph &graph, QString queriesFilename,
-                              bool includePaths = false,
-                              QString extraParameters = "") override;
-    int loadQueriesFromFile(QString fullFileName) override;
-    QString buildDatabase(const AssemblyGraph &graph,
-                              bool includePaths = true) override;
-    QString doSearch(QString extraParameters) override;
-    QString doSearch(search::Queries &queries, QString extraParameters) override;
+    bandage::Error doAutoGraphSearch(const AssemblyGraph &graph, QString queriesFilename,
+                                     bool includePaths = false,
+                                     QString extraParameters = "") override;
+    bandage::Expected<int> loadQueriesFromFile(QString fullFileName) override;
+    bandage::Error buildDatabase(const AssemblyGraph &graph,
+                                 bool includePaths = true) override;
+    bandage::Error doSearch(QString extraParameters) override;
+    bandage::Error doSearch(search::Queries &queries, QString extraParameters) override;
 
     bool allowManualQueries() const override { return false; }
     QString name() const override { return "HMMER"; }
@@ -54,10 +54,10 @@ public slots:
     void cancelSearch() override;
 
 private:
-    bool findTools();
+    bandage::Error findTools();
 
-    QString doOneSearch(search::QuerySequenceType sequenceType,
-                        search::Queries &queries, QString extraParameters);
+    bandage::Expected<QString> doOneSearch(search::QuerySequenceType sequenceType,
+                                           search::Queries &queries, QString extraParameters);
 
     bool m_cancelBuildDatabase = false, m_cancelSearch = false;
 

@@ -37,6 +37,7 @@
 #include "program/globals.h"
 #include "program/settings.h"
 #include "program/memory.h"
+#include "program/error.h"
 
 #include <QFileDialog>
 #include <QFile>
@@ -46,6 +47,7 @@
 #include <QColorDialog>
 #include <QPainter>
 #include <QSortFilterProxyModel>
+#include <QFutureWatcher>
 #include <QtConcurrent>
 
 using namespace search;
@@ -116,12 +118,14 @@ GraphSearchDialog::GraphSearchDialog(QWidget *parent, const QString& autoQuery)
     // If the dialog is given an autoQuery parameter, then it will
     // carry out the entire process on its own.
     if (!autoQuery.isEmpty()) {
-        buildDatabase(false);
-        clearAllQueries();
-        loadQueriesFromFile(autoQuery);
-        runGraphSearches(false);
+        bool ok = buildDatabase(false);
+        if (ok) {
+            clearAllQueries();
+            ok = loadQueriesFromFile(autoQuery);
+        }
+        if (ok)
+            runGraphSearches(false); // emits changed() on completion
         QMetaObject::invokeMethod(this, "close", Qt::QueuedConnection);
-        emit changed();
         return;
     }
 
@@ -231,37 +235,58 @@ void GraphSearchDialog::buildGraphDatabaseInThread() {
     buildDatabase(true);
 }
 
-void GraphSearchDialog::buildDatabase(bool separateThread) {
+bool GraphSearchDialog::buildDatabase(bool separateThread) {
     setUiStep(GRAPH_DB_BUILD_IN_PROGRESS);
 
+    auto handleBuildResult = [this](bandage::Error E) {
+        if (E) {
+            bandage::reportError(std::move(E),
+                                 [&](const bandage::TextError &err) {
+                                     QMessageBox::warning(this,
+                                                          QString::fromStdString(err.title()),
+                                                          QString::fromStdString(err.text()));
+                                 },
+                                 [&](const std::string &message) {
+                                     QMessageBox::warning(this, "Error",
+                                                          QString::fromStdString(message));
+                                 });
+            setUiStep(GRAPH_DB_NOT_YET_BUILT);
+        } else {
+            setUiStep(GRAPH_DB_BUILT_BUT_NO_QUERIES);
+        }
+    };
+
+    // Capture widget state on the GUI thread before any worker run.
+    const bool includePaths = ui->includeGFAPaths->isChecked();
+    auto builder = [this, includePaths]() {
+        return m_graphSearch->buildDatabase(*g_assemblyGraph, includePaths);
+    };
+
+    if (!separateThread) {
+        auto E = builder();
+        const bool ok = !E;
+        handleBuildResult(std::move(E));
+        return ok;
+    }
+
     auto *progress = new MyProgressDialog(this, "Running " + m_graphSearch->name() + " database...",
-                                           separateThread,
+                                           true,
                                            "Cancel build",
                                            "Cancelling build...",
                                            "Clicking this button will stop the " + m_graphSearch->name() + " database from being built.");
     progress->setWindowModality(Qt::WindowModal);
     progress->show();
 
-    connect(m_graphSearch.get(), SIGNAL(finishedDbBuild(QString)), progress, SLOT(deleteLater()));
-    connect(m_graphSearch.get(), SIGNAL(finishedDbBuild(QString)), this, SLOT(graphDatabaseBuildFinished(QString)));
     connect(progress, SIGNAL(halt()), m_graphSearch.get(), SLOT(cancelDatabaseBuild()));
 
-    auto builder = [this]() { m_graphSearch->buildDatabase(*g_assemblyGraph, ui->includeGFAPaths->isChecked()); };
-    if (separateThread) {
-        QFuture<void> res = QtConcurrent::run(builder);
-    } else
-        builder();
-}
-
-
-void GraphSearchDialog::graphDatabaseBuildFinished(const QString& error) {
-    disconnect(m_graphSearch.get(), SIGNAL(finishedDbBuild(QString)), this, nullptr);
-
-    if (!error.isEmpty()) {
-        QMessageBox::warning(this, "Error", error);
-        setUiStep(GRAPH_DB_NOT_YET_BUILT);
-    } else
-        setUiStep(GRAPH_DB_BUILT_BUT_NO_QUERIES);
+    auto *watcher = new QFutureWatcher<bandage::Error>(this);
+    connect(watcher, &QFutureWatcher<bandage::Error>::finished, this, [handleBuildResult, watcher]() {
+        handleBuildResult(watcher->future().takeResult());
+    });
+    connect(watcher, &QFutureWatcher<bandage::Error>::finished, progress, &QObject::deleteLater);
+    connect(watcher, &QFutureWatcher<bandage::Error>::finished, watcher, &QObject::deleteLater);
+    watcher->setFuture(QtConcurrent::run(builder));
+    return true;
 }
 
 void GraphSearchDialog::loadQueriesFromFileButtonClicked() {
@@ -274,26 +299,39 @@ void GraphSearchDialog::loadQueriesFromFileButtonClicked() {
         loadQueriesFromFile(fullFileName);
 }
 
-void GraphSearchDialog::loadQueriesFromFile(const QString& fullFileName) {
+bool GraphSearchDialog::loadQueriesFromFile(const QString& fullFileName) {
     auto *progress = new MyProgressDialog(this, "Loading queries...", false);
     progress->setWindowModality(Qt::WindowModal);
     progress->show();
 
-    int queriesLoaded = m_graphSearch->loadQueriesFromFile(fullFileName);
-    if (queriesLoaded > 0) {
+    bool ok = false;
+    auto loaded = m_graphSearch->loadQueriesFromFile(fullFileName);
+    if (!loaded) {
+        bandage::reportError(loaded.takeError(),
+                             [&](const bandage::TextError &err) {
+                                 QMessageBox::information(this,
+                                                          QString::fromStdString(err.title()),
+                                                          QString::fromStdString(err.text()));
+                             },
+                             [&](const std::string &message) {
+                                 QMessageBox::information(this, "No queries loaded",
+                                                          QString::fromStdString(message));
+                             });
+    } else if (*loaded > 0) {
         clearHits();
 
         g_memory->rememberedPath = QFileInfo(fullFileName).absolutePath();
         setUiStep(READY_FOR_GRAPH_SEARCH);
+        ok = true;
+    } else {
+        QMessageBox::information(this, "No queries loaded",
+                                 "No queries could be loaded from the specified file.");
     }
     updateTables();
 
     progress->close();
     progress->deleteLater();
-
-    if (queriesLoaded == 0)
-        QMessageBox::information(this, "No queries loaded",
-                                 "No queries could be loaded from the specified file: " + m_graphSearch->lastError());
+    return ok;
 }
 
 
@@ -355,43 +393,63 @@ void GraphSearchDialog::runGraphSearchesInThread() {
     runGraphSearches(true);
 }
 
-void GraphSearchDialog::runGraphSearches(bool separateThread) {
+bool GraphSearchDialog::runGraphSearches(bool separateThread) {
     setUiStep(GRAPH_SEARCH_IN_PROGRESS);
 
     clearHits();
 
+    auto handleSearchResult = [this](bandage::Error E) {
+        if (E) {
+            bandage::reportError(std::move(E),
+                                 [&](const bandage::TextError &err) {
+                                     QMessageBox::warning(this,
+                                                          QString::fromStdString(err.title()),
+                                                          QString::fromStdString(err.text()));
+                                 },
+                                 [&](const std::string &message) {
+                                     QMessageBox::warning(this, "Error",
+                                                          QString::fromStdString(message));
+                                 });
+            setUiStep(READY_FOR_GRAPH_SEARCH);
+        } else {
+            fillTablesAfterGraphSearch();
+            g_settings->searchParameters = ui->parametersLineEdit->text().simplified();
+            setUiStep(GRAPH_SEARCH_COMPLETE);
+        }
+        emit changed();
+    };
+
+    // Capture widget state on the GUI thread before any worker run.
+    const QString parameters = ui->parametersLineEdit->text().simplified();
+    auto searcher = [this, parameters]() {
+        return m_graphSearch->doSearch(parameters);
+    };
+
+    if (!separateThread) {
+        auto E = searcher();
+        const bool ok = !E;
+        handleSearchResult(std::move(E));
+        return ok;
+    }
+
     auto *progress = new MyProgressDialog(this, "Running " + m_graphSearch->name() + " search...",
-                                           separateThread,
+                                           true,
                                            "Cancel search",
                                            "Cancelling search...",
                                            "Clicking this button will stop the " + m_graphSearch->name() + " search.");
     progress->setWindowModality(Qt::WindowModal);
     progress->show();
 
-    connect(m_graphSearch.get(), SIGNAL(finishedSearch(QString)), progress, SLOT(deleteLater()));
-    connect(m_graphSearch.get(), SIGNAL(finishedSearch(QString)), this, SLOT(graphSearchFinished(QString)));
     connect(progress, SIGNAL(halt()), m_graphSearch.get(), SLOT(cancelSearch()));
 
-    auto searcher = [&]() { m_graphSearch->doSearch(ui->parametersLineEdit->text().simplified()); };
-    if (separateThread) {
-        QFuture<void> res = QtConcurrent::run(searcher);
-    } else
-        searcher();
-}
-
-void GraphSearchDialog::graphSearchFinished(const QString& error) {
-    disconnect(m_graphSearch.get(), SIGNAL(finishedSearch(QString)), this, nullptr);
-
-    if (!error.isEmpty()) {
-        QMessageBox::warning(this, "Error", error);
-        setUiStep(READY_FOR_GRAPH_SEARCH);
-    } else {
-        fillTablesAfterGraphSearch();
-        g_settings->searchParameters = ui->parametersLineEdit->text().simplified();
-        setUiStep(GRAPH_SEARCH_COMPLETE);
-    }
-
-    emit changed();
+    auto *watcher = new QFutureWatcher<bandage::Error>(this);
+    connect(watcher, &QFutureWatcher<bandage::Error>::finished, this, [handleSearchResult, watcher]() {
+        handleSearchResult(watcher->future().takeResult());
+    });
+    connect(watcher, &QFutureWatcher<bandage::Error>::finished, progress, &QObject::deleteLater);
+    connect(watcher, &QFutureWatcher<bandage::Error>::finished, watcher, &QObject::deleteLater);
+    watcher->setFuture(QtConcurrent::run(searcher));
+    return true;
 }
 
 void GraphSearchDialog::setUiStep(SearchUiState uiState) {

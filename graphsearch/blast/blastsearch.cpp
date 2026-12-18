@@ -33,38 +33,35 @@ using namespace search;
 BlastSearch::BlastSearch(const QDir &workDir, QObject *parent)
   : GraphSearch(workDir, parent) {}
 
-bool BlastSearch::findTools() {
-    if (!findProgram("makeblastdb", &m_makeblastdbCommand)) {
-        m_lastError = "Error: The program makeblastdb was not found.  Please install NCBI BLAST to use this feature.";
-        return false;
-    }
-    if (!findProgram("blastn", &m_blastnCommand)) {
-        m_lastError = "Error: The program blastn was not found.  Please install NCBI BLAST to use this feature.";
-        return false;
-    }
-    if (!findProgram("tblastn", &m_tblastnCommand)) {
-        m_lastError = "Error: The program tblastn was not found.  Please install NCBI BLAST to use this feature.";
-        return false;
-    }
+bandage::Error BlastSearch::findTools() {
+    if (!findProgram("makeblastdb", &m_makeblastdbCommand))
+        return searchTextError("BLAST",
+                               "The program makeblastdb was not found.  Please install NCBI BLAST to use this feature.");
+    if (!findProgram("blastn", &m_blastnCommand))
+        return searchTextError("BLAST",
+                               "The program blastn was not found.  Please install NCBI BLAST to use this feature.");
+    if (!findProgram("tblastn", &m_tblastnCommand))
+        return searchTextError("BLAST",
+                               "The program tblastn was not found.  Please install NCBI BLAST to use this feature.");
 
-    return true;
+    return bandage::Error::success();
 }
 
-QString BlastSearch::buildDatabase(const AssemblyGraph &graph, bool includePaths) {
+bandage::Error BlastSearch::buildDatabase(const AssemblyGraph &graph, bool includePaths) {
     DbBuildFinishedRAII watcher(this);
 
-    m_lastError = "";
-    if (!findTools())
-        return m_lastError;
+    if (auto E = findTools())
+        return E;
 
     if (m_buildDb)
-        return (m_lastError = "Building is already in progress");
+        return searchTextError("BLAST database", "Building is already in progress");
 
     m_cancelBuildDatabase = false;
 
     QFile file(temporaryDir().filePath("all_nodes.fasta"));
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
-        return (m_lastError = "Failed to open: " + file.fileName());
+        return searchTextError("BLAST database",
+                               ("Failed to open: " + file.fileName()).toStdString());
 
     {
         QTextStream out(&file);
@@ -74,13 +71,13 @@ QString BlastSearch::buildDatabase(const AssemblyGraph &graph, bool includePaths
             out << node.getFasta(true, false, false);
         }
         if (m_cancelBuildDatabase)
-            return (m_lastError = "Build cancelled.");
+            return searchTextError("BLAST database", "Build cancelled.");
 
         if (includePaths) {
             std::string key;
             for (auto it = graph.m_deBruijnGraphPaths.begin(); it != graph.m_deBruijnGraphPaths.end(); ++it) {
                 if (m_cancelBuildDatabase)
-                    return (m_lastError = "Build cancelled.");
+                    return searchTextError("BLAST database", "Build cancelled.");
 
                 it.key(key);
                 out << it.value().getFasta(key.c_str());
@@ -98,7 +95,8 @@ QString BlastSearch::buildDatabase(const AssemblyGraph &graph, bool includePaths
     }
 
     if (!atLeastOneSequence)
-        return (m_lastError = "Cannot build the Minimap2 database as this graph contains no sequences");
+        return searchTextError("BLAST database",
+                               "Cannot build the BLAST database as this graph contains no sequences");
 
     QStringList makeBlastdbOptions;
     makeBlastdbOptions << "-in" << temporaryDir().filePath("all_nodes.fasta")
@@ -108,36 +106,33 @@ QString BlastSearch::buildDatabase(const AssemblyGraph &graph, bool includePaths
     m_buildDb->start(m_makeblastdbCommand, makeBlastdbOptions);
 
     bool finished = m_buildDb->waitForFinished(-1);
+    bandage::Error result = bandage::Error::success();
     if (m_buildDb->exitCode() != 0 || !finished) {
-        m_lastError = "There was a problem building minimap2 database";
         QString stdErr = m_buildDb->readAllStandardError();
-        m_lastError += stdErr.isEmpty() ? "." : ":\n\n" + stdErr;
-    } else if (m_cancelBuildDatabase)
-        m_lastError = "Build cancelled.";
-    else
-        m_lastError = "";
+        QString message = "There was a problem building the BLAST database";
+        message += stdErr.isEmpty() ? "." : ":\n\n" + stdErr;
+        result = searchTextError("BLAST database", message.toStdString());
+    } else if (m_cancelBuildDatabase) {
+        result = searchTextError("BLAST database", "Build cancelled.");
+    }
 
     m_buildDb->deleteLater();
     m_buildDb = nullptr;
 
-    return m_lastError;
+    return result;
 }
 
-QString BlastSearch::doSearch(QString extraParameters) {
+bandage::Error BlastSearch::doSearch(QString extraParameters) {
     return doSearch(queries(), extraParameters);
 }
 
-QString BlastSearch::runOneBlastSearch(QuerySequenceType sequenceType,
-                                       const Queries &queries,
-                                       const QString &extraParameters,
-                                       bool &success) {
+bandage::Expected<QString> BlastSearch::runOneBlastSearch(QuerySequenceType sequenceType,
+                                                          const Queries &queries,
+                                                          const QString &extraParameters) {
     QTemporaryFile tmpFile(temporaryDir().filePath(sequenceType == NUCLEOTIDE ?
                                                    "nucl_queries.XXXXXX.fasta" : "prot_queries.XXXXXX.fasta"));
-    if (!tmpFile.open()) {
-        m_lastError = "Failed to create temporary query file";
-        success = false;
-        return "";
-    }
+    if (!tmpFile.open())
+        return searchTextError("BLAST search", "Failed to create temporary query file");
 
     writeFastaQueries(tmpFile, queries, sequenceType);
 
@@ -153,57 +148,55 @@ QString BlastSearch::runOneBlastSearch(QuerySequenceType sequenceType,
 
     bool finished = m_doSearch->waitForFinished(-1);
     if (m_doSearch->exitCode() != 0 || !finished) {
-        if (m_cancelSearch) {
-            m_lastError = "BLAST search cancelled.";
-        } else {
-            m_lastError = "There was a problem running the BLAST search";
-            QString stdErr = m_doSearch->readAllStandardError();
-            m_lastError += stdErr.isEmpty() ? "." : ":\n\n" + stdErr;
-        }
+        bandage::Error err = m_cancelSearch
+                ? searchTextError("BLAST search", "BLAST search cancelled.")
+                : [&] {
+                      QString stdErr = m_doSearch->readAllStandardError();
+                      QString message = "There was a problem running the BLAST search";
+                      message += stdErr.isEmpty() ? "." : ":\n\n" + stdErr;
+                      return searchTextError("BLAST search", message.toStdString());
+                  }();
         m_doSearch->deleteLater();
         m_doSearch = nullptr;
-
-        success = false;
-        return m_lastError;
+        return err;
     }
 
     QString blastOutput = m_doSearch->readAllStandardOutput();
     m_doSearch->deleteLater();
     m_doSearch = nullptr;
 
-    success = true;
     return blastOutput;
 }
 
-QString BlastSearch::doSearch(Queries &queries, QString extraParameters) {
+bandage::Error BlastSearch::doSearch(Queries &queries, QString extraParameters) {
     GraphSearchFinishedRAII watcher(this);
 
-    m_lastError = "";
-    if (!findTools())
-        return m_lastError;
+    if (auto E = findTools())
+        return E;
 
     // FIXME: Do we need proper mutex here?
     if (m_doSearch)
-        return (m_lastError = "Search is already in progress");
+        return searchTextError("BLAST search", "Search is already in progress");
 
     m_cancelSearch = false;
 
     QString blastOutput;
-    bool success = false;
     if (queries.getQueryCount(NUCLEOTIDE) > 0 && !m_cancelSearch) {
-        blastOutput += runOneBlastSearch(NUCLEOTIDE, queries, extraParameters, success);
-        if (!success)
-            return m_lastError;
+        auto maybeOutput = runOneBlastSearch(NUCLEOTIDE, queries, extraParameters);
+        if (!maybeOutput)
+            return maybeOutput.takeError();
+        blastOutput += *maybeOutput;
     }
 
     if (queries.getQueryCount(PROTEIN) > 0 && !m_cancelSearch) {
-        blastOutput += runOneBlastSearch(PROTEIN, queries, extraParameters, success);
-        if (!success)
-            return m_lastError;
+        auto maybeOutput = runOneBlastSearch(PROTEIN, queries, extraParameters);
+        if (!maybeOutput)
+            return maybeOutput.takeError();
+        blastOutput += *maybeOutput;
     }
 
     if (m_cancelSearch)
-        return (m_lastError = "BLAST search cancelled");
+        return searchTextError("BLAST search", "BLAST search cancelled");
 
     // If the code got here, then the search completed successfully.
     auto [nodeHits, pathHits] =
@@ -213,40 +206,29 @@ QString BlastSearch::doSearch(Queries &queries, QString extraParameters) {
     queries.addPathHits(pathHits);
     queries.searchOccurred();
 
-    m_lastError = "";
-    return m_lastError;
+    return bandage::Error::success();
 }
 
-//This function carries out the entire BLAST search procedure automatically, without user input.
-//It returns an error string which is empty if all goes well.
-QString BlastSearch::doAutoGraphSearch(const AssemblyGraph &graph, QString queriesFilename,
-                                       bool includePaths,
-                                       QString extraParameters) {
+bandage::Error BlastSearch::doAutoGraphSearch(const AssemblyGraph &graph, QString queriesFilename,
+                                              bool includePaths,
+                                              QString extraParameters) {
     cleanUp();
 
-    QString maybeError = buildDatabase(graph, includePaths); // It is expected that buildDatabase will setup last error as well
-    if (!maybeError.isEmpty())
-        return maybeError;
+    if (auto E = buildDatabase(graph, includePaths))
+        return E;
 
-    loadQueriesFromFile(queriesFilename);
+    if (auto loaded = loadQueriesFromFile(queriesFilename); !loaded)
+        return loaded.takeError();
 
-    maybeError = doSearch(queries(), extraParameters);
-    if (!maybeError.isEmpty())
-        return maybeError;
-
-    return "";
+    return doSearch(queries(), extraParameters);
 }
 
-//This function returns the number of queries loaded from the FASTA file.
-int BlastSearch::loadQueriesFromFile(QString fullFileName) {
-    m_lastError = "";
-    return loadFastaQueries(*this, fullFileName, &m_lastError);
+bandage::Expected<int> BlastSearch::loadQueriesFromFile(QString fullFileName) {
+    return loadFastaQueries(*this, fullFileName);
 }
 
 void BlastSearch::cancelDatabaseBuild() {
-    if (!m_buildDb)
-        return;
-
+    // Set the flag even before m_buildDb exists so the FASTA write loop can stop.
     m_cancelBuildDatabase = true;
     if (m_buildDb)
         m_buildDb->kill();
