@@ -109,8 +109,20 @@ void GraphSearch::emptyTempDirectory() const {
     QDir tempDirectory(m_tempDirectory.path());
     tempDirectory.setNameFilters(QStringList() << "*.*");
     tempDirectory.setFilter(QDir::Files);
-            foreach(QString dirFile, tempDirectory.entryList())
-            tempDirectory.remove(dirFile);
+    for (const QString &dirFile : tempDirectory.entryList())
+        tempDirectory.remove(dirFile);
+}
+
+QString GraphSearch::getNodeNameFromString(const QString &nodeString) {
+    QStringList nodeStringParts = nodeString.split("_");
+
+    // The node string format should look like this:
+    // NODE_nodename_length_123_cov_1.23
+    // Node names may contain underscores (e.g. Trinity graphs).
+    if (nodeStringParts.size() < 6)
+        return "";
+
+    return nodeStringParts.mid(1, nodeStringParts.size() - 5).join('_');
 }
 
 QString GraphSearch::cleanQueryName(QString queryName) {

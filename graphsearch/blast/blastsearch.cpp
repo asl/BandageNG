@@ -304,31 +304,6 @@ QString BlastSearch::annotationGroupName() const {
     return g_settings->blastAnnotationGroupName;
 }
 
-static QString getNodeNameFromString(const QString &nodeString) {
-    QStringList nodeStringParts = nodeString.split("_");
-
-    // The node string format should look like this:
-    // NODE_nodename_length_123_cov_1.23
-    if (nodeStringParts.size() < 6)
-        return "";
-
-    if (nodeStringParts.size() == 6)
-        return nodeStringParts[1];
-
-    // If the code got here, there are more than 6 parts.  This means there are
-    // underscores in the node name (happens a lot with Trinity graphs).  So we
-    // need to pull out the parts which constitute the name.
-    int underscoreCount = nodeStringParts.size() - 6;
-    QString nodeName = "";
-    for (int i = 0; i <= underscoreCount; ++i) {
-        nodeName += nodeStringParts[1+i];
-        if (i < underscoreCount)
-            nodeName += "_";
-    }
-
-    return nodeName;
-}
-
 // This function uses the contents of blastOutput (the raw output from the
 // BLAST search) to construct the Hit objects.
 // It looks at the filters to possibly exclude hits which fail to meet user-
@@ -387,7 +362,7 @@ buildHitsFromBlastOutput(QString blastOutput,
                 continue;
         }
 
-        auto signedName = getNodeNameFromString(nodeLabel).toStdString();
+        auto signedName = GraphSearch::getNodeNameFromString(nodeLabel).toStdString();
         auto nodeIt = g_assemblyGraph->m_deBruijnGraphNodes.find(signedName);
         if (nodeIt != g_assemblyGraph->m_deBruijnGraphNodes.end()) {
             // Only save BLAST hits that are on forward strands.

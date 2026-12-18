@@ -100,19 +100,14 @@ static SubCmd parseCmdLine(CLI::App &app, int argc, char *argv[]) {
     app.parse(argc, argv);
 
     if (app.got_subcommand(load)) {
-        g_memory->commandLineCommand = BANDAGE_LOAD; // FIXME: not needed
         subcmd = loadCmd;
     } else if (app.got_subcommand(image)) {
-        g_memory->commandLineCommand = BANDAGE_IMAGE; // FIXME: not needed
         subcmd = imageCmd;
     } else if (app.got_subcommand(info)) {
-        g_memory->commandLineCommand = BANDAGE_INFO; // FIXME: not needed
         subcmd = infoCmd;
     } else if (app.got_subcommand(reduce)) {
-        g_memory->commandLineCommand = BANDAGE_REDUCE; // FIXME: not needed
         subcmd = reduceCmd;
     } else if (app.got_subcommand(qp)) {
-        g_memory->commandLineCommand = BANDAGE_QUERY_PATHS; // FIXME: not needed
         subcmd = qpCmd;
     } else if (app.got_subcommand(la)) {
         subcmd = laCmd;

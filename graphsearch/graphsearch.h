@@ -70,6 +70,7 @@ public:
     static bool findProgram(const QString& programName, QString *command);
 
     static QString cleanQueryName(QString queryName);
+    static QString getNodeNameFromString(const QString &nodeString);
     void addQuery(Query *newQuery) { m_queries.addQuery(newQuery); }
     search::Query *getQueryFromName(QString queryName) const { return m_queries.getQueryFromName(queryName); }
 

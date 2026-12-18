@@ -109,32 +109,6 @@ static void writeQueryFile(QFile *file,
     }
 }
 
-// FIXME: Factor out common functionality
-static QString getNodeNameFromString(const QString &nodeString) {
-    QStringList nodeStringParts = nodeString.split("_");
-
-    // The node string format should look like this:
-    // NODE_nodename_length_123_cov_1.23
-    if (nodeStringParts.size() < 6)
-        return "";
-
-    if (nodeStringParts.size() == 6)
-        return nodeStringParts[1];
-
-    // If the code got here, there are more than 6 parts.  This means there are
-    // underscores in the node name (happens a lot with Trinity graphs).  So we
-    // need to pull out the parts which constitute the name.
-    int underscoreCount = nodeStringParts.size() - 6;
-    QString nodeName = "";
-    for (int i = 0; i <= underscoreCount; ++i) {
-        nodeName += nodeStringParts[1+i];
-        if (i < underscoreCount)
-            nodeName += "_";
-    }
-
-    return nodeName;
-}
-
 static std::pair<NodeHits, PathHits>
 buildHitsFromPAF(const QString &PAF,
                  Queries &queries) {
@@ -171,7 +145,7 @@ buildHitsFromPAF(const QString &PAF,
                 continue;
         }
 
-        const std::string signedName = getNodeNameFromString(nodeLabel).toStdString();
+        const std::string signedName = GraphSearch::getNodeNameFromString(nodeLabel).toStdString();
         auto nodeIt = g_assemblyGraph->m_deBruijnGraphNodes.find(signedName);
         if (nodeIt != g_assemblyGraph->m_deBruijnGraphNodes.end()) {
             if (!strand)

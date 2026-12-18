@@ -24,8 +24,6 @@ Memory::Memory()
 {
     rememberedPath = QDir::homePath();
 
-    commandLineCommand = NO_COMMAND;
-
     pathDialogIsVisible = false;
     queryPathDialogIsVisible = false;
 
