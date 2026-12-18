@@ -43,36 +43,35 @@ static const char *const FORMAT_OUTPUT =
 Mmseqs2Search::Mmseqs2Search(const QDir &workDir, QObject *parent)
   : GraphSearch(workDir, parent) {}
 
-bool Mmseqs2Search::findTools() {
-    if (!findProgram("mmseqs", &m_mmseqs2Command)) {
-        m_lastError = "Error: The program mmseqs was not found.  Please install MMseqs2 to use this feature.";
-        return false;
-    }
+bandage::Error Mmseqs2Search::findTools() {
+    if (!findProgram("mmseqs", &m_mmseqs2Command))
+        return searchTextError("MMseqs2",
+                               "The program mmseqs was not found.  Please install MMseqs2 to use this feature.");
 
-    return true;
+    return bandage::Error::success();
 }
 
-QString Mmseqs2Search::buildDatabase(const AssemblyGraph &graph, bool includePaths) {
+bandage::Error Mmseqs2Search::buildDatabase(const AssemblyGraph &graph, bool includePaths) {
     DbBuildFinishedRAII watcher(this);
 
-    m_lastError = "";
-    if (!findTools())
-        return m_lastError;
+    if (auto E = findTools())
+        return E;
 
     if (m_buildDb)
-        return (m_lastError = "Building is already in progress");
+        return searchTextError("MMseqs2 database", "Building is already in progress");
 
     m_cancelBuildDatabase = false;
 
     QFile file(temporaryDir().filePath("all_nodes.faa"));
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
-        return (m_lastError = "Failed to open: " + file.fileName());
+        return searchTextError("MMseqs2 database",
+                               ("Failed to open: " + file.fileName()).toStdString());
 
     {
         QTextStream out(&file);
         if (!writeThreeFrameAaFasta(out, graph, includePaths,
                                     [this] { return m_cancelBuildDatabase; }))
-            return (m_lastError = "Build cancelled.");
+            return searchTextError("MMseqs2 database", "Build cancelled.");
     }
 
     // Make sure the graph has sequences
@@ -85,7 +84,8 @@ QString Mmseqs2Search::buildDatabase(const AssemblyGraph &graph, bool includePat
     }
 
     if (!atLeastOneSequence)
-        return (m_lastError = "Cannot build the MMseqs2 database as this graph contains no sequences");
+        return searchTextError("MMseqs2 database",
+                               "Cannot build the MMseqs2 database as this graph contains no sequences");
 
     QString dbPath = temporaryDir().filePath("all_nodes");
 
@@ -99,14 +99,14 @@ QString Mmseqs2Search::buildDatabase(const AssemblyGraph &graph, bool includePat
 
     bool finished = m_buildDb->waitForFinished(-1);
     if (m_buildDb->exitCode() != 0 || !finished) {
-        m_lastError = "There was a problem creating the MMseqs2 database";
         QString stdErr = m_buildDb->readAllStandardError();
-        m_lastError += stdErr.isEmpty() ? "." : ":\n\n" + stdErr;
+        QString message = "There was a problem creating the MMseqs2 database";
+        message += stdErr.isEmpty() ? "." : ":\n\n" + stdErr;
 
         m_buildDb->deleteLater();
         m_buildDb = nullptr;
 
-        return m_lastError;
+        return searchTextError("MMseqs2 database", message.toStdString());
     }
 
     QStringList createIndexOptions;
@@ -115,41 +115,33 @@ QString Mmseqs2Search::buildDatabase(const AssemblyGraph &graph, bool includePat
     m_buildDb->start(m_mmseqs2Command, createIndexOptions);
 
     finished = m_buildDb->waitForFinished(-1);
+    bandage::Error result = bandage::Error::success();
     if (m_buildDb->exitCode() != 0 || !finished) {
-        m_lastError = "There was a problem indexing the MMseqs2 database";
         QString stdErr = m_buildDb->readAllStandardError();
-        m_lastError += stdErr.isEmpty() ? "." : ":\n\n" + stdErr;
-
-        m_buildDb->deleteLater();
-        m_buildDb = nullptr;
-
-        return m_lastError;
-    } else if (m_cancelBuildDatabase)
-        m_lastError = "Build cancelled.";
-    else
-        m_lastError = "";
+        QString message = "There was a problem indexing the MMseqs2 database";
+        message += stdErr.isEmpty() ? "." : ":\n\n" + stdErr;
+        result = searchTextError("MMseqs2 database", message.toStdString());
+    } else if (m_cancelBuildDatabase) {
+        result = searchTextError("MMseqs2 database", "Build cancelled.");
+    }
 
     m_buildDb->deleteLater();
     m_buildDb = nullptr;
 
-    return m_lastError;
+    return result;
 }
 
-QString Mmseqs2Search::doSearch(QString extraParameters) {
+bandage::Error Mmseqs2Search::doSearch(QString extraParameters) {
     return doSearch(queries(), extraParameters);
 }
 
-QString Mmseqs2Search::runOneMmseqs2Search(QuerySequenceType sequenceType,
-                                           const Queries &queries,
-                                           const QString &extraParameters,
-                                           bool &success) {
+bandage::Expected<QString> Mmseqs2Search::runOneMmseqs2Search(QuerySequenceType sequenceType,
+                                                              const Queries &queries,
+                                                              const QString &extraParameters) {
     QTemporaryFile tmpFile(temporaryDir().filePath(sequenceType == NUCLEOTIDE ?
                                                    "nucl_queries.XXXXXX.fasta" : "prot_queries.XXXXXX.fasta"));
-    if (!tmpFile.open()) {
-        m_lastError = "Failed to create temporary query file";
-        success = false;
-        return "";
-    }
+    if (!tmpFile.open())
+        return searchTextError("MMseqs2 search", "Failed to create temporary query file");
 
     writeFastaQueries(tmpFile, queries, sequenceType);
     tmpFile.flush();
@@ -176,27 +168,26 @@ QString Mmseqs2Search::runOneMmseqs2Search(QuerySequenceType sequenceType,
 
     bool finished = m_doSearch->waitForFinished(-1);
     if (m_doSearch->exitCode() != 0 || !finished) {
-        if (m_cancelSearch) {
-            m_lastError = "MMseqs2 search cancelled.";
-        } else {
-            m_lastError = "There was a problem running the MMseqs2 search";
-            QString stdErr = m_doSearch->readAllStandardError();
-            m_lastError += stdErr.isEmpty() ? "." : ":\n\n" + stdErr;
-        }
+        bandage::Error err = m_cancelSearch
+                ? searchTextError("MMseqs2 search", "MMseqs2 search cancelled.")
+                : [&] {
+                      QString stdErr = m_doSearch->readAllStandardError();
+                      QString message = "There was a problem running the MMseqs2 search";
+                      message += stdErr.isEmpty() ? "." : ":\n\n" + stdErr;
+                      return searchTextError("MMseqs2 search", message.toStdString());
+                  }();
 
         m_doSearch->deleteLater();
         m_doSearch = nullptr;
-        success = false;
-        return m_lastError;
+        return err;
     }
 
     QFile outFile(outFilePath);
     if (!outFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        m_lastError = "Failed to open the MMseqs2 search output: " + outFilePath;
         m_doSearch->deleteLater();
         m_doSearch = nullptr;
-        success = false;
-        return m_lastError;
+        return searchTextError("MMseqs2 search",
+                               ("Failed to open the MMseqs2 search output: " + outFilePath).toStdString());
     }
 
     QString mmseqs2Output = QString::fromUtf8(outFile.readAll());
@@ -205,20 +196,18 @@ QString Mmseqs2Search::runOneMmseqs2Search(QuerySequenceType sequenceType,
     m_doSearch->deleteLater();
     m_doSearch = nullptr;
 
-    success = true;
     return mmseqs2Output;
 }
 
-QString Mmseqs2Search::doSearch(Queries &queries, QString extraParameters) {
+bandage::Error Mmseqs2Search::doSearch(Queries &queries, QString extraParameters) {
     GraphSearchFinishedRAII watcher(this);
 
-    m_lastError = "";
-    if (!findTools())
-        return m_lastError;
+    if (auto E = findTools())
+        return E;
 
     // FIXME: Do we need proper mutex here?
     if (m_doSearch)
-        return (m_lastError = "Search is already in progress");
+        return searchTextError("MMseqs2 search", "Search is already in progress");
 
     m_cancelSearch = false;
 
@@ -233,27 +222,30 @@ QString Mmseqs2Search::doSearch(Queries &queries, QString extraParameters) {
         }
 
         if (!tooShort.isEmpty())
-            return (m_lastError = "These MMseqs2 queries are too short to translate (" +
-                    QString::number(MIN_NUCLEOTIDE_QUERY_LENGTH) + " nucleotides minimum): " +
-                    tooShort.join(", "));
+            return searchTextError(
+                    "MMseqs2 search",
+                    ("These MMseqs2 queries are too short to translate (" +
+                     QString::number(MIN_NUCLEOTIDE_QUERY_LENGTH) +
+                     " nucleotides minimum): " + tooShort.join(", ")).toStdString());
     }
 
     QString mmseqs2Output;
-    bool success = false;
     if (queries.getQueryCount(NUCLEOTIDE) > 0 && !m_cancelSearch) {
-        mmseqs2Output += runOneMmseqs2Search(NUCLEOTIDE, queries, extraParameters, success);
-        if (!success)
-            return m_lastError;
+        auto maybeOutput = runOneMmseqs2Search(NUCLEOTIDE, queries, extraParameters);
+        if (!maybeOutput)
+            return maybeOutput.takeError();
+        mmseqs2Output += *maybeOutput;
     }
 
     if (queries.getQueryCount(PROTEIN) > 0 && !m_cancelSearch) {
-        mmseqs2Output += runOneMmseqs2Search(PROTEIN, queries, extraParameters, success);
-        if (!success)
-            return m_lastError;
+        auto maybeOutput = runOneMmseqs2Search(PROTEIN, queries, extraParameters);
+        if (!maybeOutput)
+            return maybeOutput.takeError();
+        mmseqs2Output += *maybeOutput;
     }
 
     if (m_cancelSearch)
-        return (m_lastError = "MMseqs2 search cancelled");
+        return searchTextError("MMseqs2 search", "MMseqs2 search cancelled");
 
     auto [nodeHits, pathHits] =
             buildHitsFromBlastTabular(mmseqs2Output, queries, TabularSubjectMode::TranslatedFrame);
@@ -262,37 +254,29 @@ QString Mmseqs2Search::doSearch(Queries &queries, QString extraParameters) {
     queries.addPathHits(pathHits);
     queries.searchOccurred();
 
-    m_lastError = "";
-    return m_lastError;
+    return bandage::Error::success();
 }
 
-QString Mmseqs2Search::doAutoGraphSearch(const AssemblyGraph &graph, QString queriesFilename,
-                                         bool includePaths,
-                                         QString extraParameters) {
+bandage::Error Mmseqs2Search::doAutoGraphSearch(const AssemblyGraph &graph, QString queriesFilename,
+                                                bool includePaths,
+                                                QString extraParameters) {
     cleanUp();
 
-    QString maybeError = buildDatabase(graph, includePaths); // It is expected that buildDatabase will setup last error as well
-    if (!maybeError.isEmpty())
-        return maybeError;
+    if (auto E = buildDatabase(graph, includePaths))
+        return E;
 
-    loadQueriesFromFile(queriesFilename);
+    if (auto loaded = loadQueriesFromFile(queriesFilename); !loaded)
+        return loaded.takeError();
 
-    maybeError = doSearch(queries(), extraParameters);
-    if (!maybeError.isEmpty())
-        return maybeError;
-
-    return "";
+    return doSearch(queries(), extraParameters);
 }
 
-int Mmseqs2Search::loadQueriesFromFile(QString fullFileName) {
-    m_lastError = "";
-    return loadFastaQueries(*this, fullFileName, &m_lastError);
+bandage::Expected<int> Mmseqs2Search::loadQueriesFromFile(QString fullFileName) {
+    return loadFastaQueries(*this, fullFileName);
 }
 
 void Mmseqs2Search::cancelDatabaseBuild() {
-    if (!m_buildDb)
-        return;
-
+    // Set the flag even before m_buildDb exists so the FASTA write loop can stop.
     m_cancelBuildDatabase = true;
     if (m_buildDb)
         m_buildDb->kill();

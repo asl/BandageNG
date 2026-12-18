@@ -71,6 +71,21 @@
         QFAIL(bandage::toString(var##Result.takeError()).c_str()); \
     auto var = std::move(*var##Result)
 
+#define REQUIRE_SEARCH_OK(expr) \
+    do { \
+        if (auto searchErr = (expr)) \
+            QFAIL(bandage::toString(std::move(searchErr)).c_str()); \
+    } while (false)
+
+#define REQUIRE_SEARCH_ERROR_CONTAINS(expr, needle) \
+    do { \
+        auto searchErr = (expr); \
+        QVERIFY2(bool(searchErr), "expected a search error"); \
+        const QString searchErrText = \
+                QString::fromStdString(bandage::toString(std::move(searchErr))); \
+        QVERIFY2(searchErrText.contains(needle), qPrintable(searchErrText)); \
+    } while (false)
+
 #define EXPECT_DRAWN(scopeExpr, expectedCount) \
     do { \
         REQUIRE_OK(expectDrawnNodes, graph::getStartingNodes(*g_assemblyGraph, scopeExpr)); \
@@ -742,10 +757,8 @@ void BandageTests::blastSearch()
 {
     requireGraphLoad(testFile("test.fastg"));
 
-    auto errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                        testFile("test_queries1.fasta"));
-
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                        testFile("test_queries1.fasta")));
 
     search::Query *exact = g_graphSearch->getQueryFromName("test_query_exact");
     search::Query *one_mismatch = g_graphSearch->getQueryFromName("test_query_one_mismatch");
@@ -794,20 +807,16 @@ void BandageTests::blastSearchFilters()
     requireGraphLoad(testFile("test.fastg"));
 
     //First do the search with no filters
-    auto errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                        testFile("test_queries2.fasta"));
-
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                        testFile("test_queries2.fasta")));
     auto allHits = g_graphSearch->queries().allHits();
     int unfilteredHitCount = allHits.size();
 
     //Now filter by e-value.
     g_settings->evalueFilter.on = true;
     g_settings->evalueFilter = SciNot(1.0, -5);
-    errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                   testFile("test_queries2.fasta"));
-
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                   testFile("test_queries2.fasta")));
     allHits = g_graphSearch->queries().allHits();
     QCOMPARE(allHits.size(), 14);
     QCOMPARE(allHits.size() < unfilteredHitCount, true);
@@ -815,40 +824,32 @@ void BandageTests::blastSearchFilters()
     //Now add a bit score filter.
     g_settings->bitScoreFilter.on = true;
     g_settings->bitScoreFilter = 100.0;
-    errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                   testFile("test_queries2.fasta"));
-
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                   testFile("test_queries2.fasta")));
     allHits = g_graphSearch->queries().allHits();
     QCOMPARE(allHits.size(), 9);
 
     //Now add an alignment length filter.
     g_settings->alignmentLengthFilter.on = true;
     g_settings->alignmentLengthFilter = 100;
-    errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                   testFile("test_queries2.fasta"));
-
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                   testFile("test_queries2.fasta")));
     allHits = g_graphSearch->queries().allHits();
     QCOMPARE(allHits.size(), 8);
 
     //Now add an identity filter.
     g_settings->identityFilter.on = true;
     g_settings->identityFilter = 50.0;
-    errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                   testFile("test_queries2.fasta"));
-
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                   testFile("test_queries2.fasta")));
     allHits = g_graphSearch->queries().allHits();
     QCOMPARE(allHits.size(), 7);
 
     //Now add a query coverage filter.
     g_settings->queryCoverageFilter.on = true;
     g_settings->queryCoverageFilter = 90.0;
-    errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                   testFile("test_queries2.fasta"));
-
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                   testFile("test_queries2.fasta")));
     allHits = g_graphSearch->queries().allHits();
     QCOMPARE(allHits.size(), 5);
 }
@@ -973,10 +974,8 @@ void BandageTests::graphScope()
     }
 
     {
-        auto errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                            testFile("test_queries1.fasta"));
-
-        QCOMPARE(errorString, "");
+        REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                            testFile("test_queries1.fasta")));
 
         g_settings->doubleMode = false;
         auto scope = graph::Scope::aroundHits(g_graphSearch->queries(), "all");
@@ -2038,9 +2037,8 @@ void BandageTests::blastQueryPaths() {
 
     //With the default settings, queries 1 to 5 should each have one path and
     //queries 6 and 7 should have 0 (because of their large inserts).
-    auto errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                        testFile("test_query_paths.fasta"));
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                        testFile("test_query_paths.fasta")));
     auto query1Paths = g_graphSearch->query(0)->getPaths();
     auto query2Paths = g_graphSearch->query(1)->getPaths();
     auto query3Paths = g_graphSearch->query(2)->getPaths();
@@ -2059,23 +2057,20 @@ void BandageTests::blastQueryPaths() {
     //query2 has a mean hit identity of 0.98.
     g_settings->minMeanHitIdentity.on = true;
     g_settings->minMeanHitIdentity = 0.979;
-    errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                   testFile("test_query_paths.fasta"));
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                   testFile("test_query_paths.fasta")));
     query2Paths = g_graphSearch->query(1)->getPaths();
     QCOMPARE(query2Paths.size(), 1);
     g_settings->minMeanHitIdentity = 0.981;
-    errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                   testFile("test_query_paths.fasta"));
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                   testFile("test_query_paths.fasta")));
     query2Paths = g_graphSearch->query(1)->getPaths();
     QCOMPARE(query2Paths.size(), 0);
 
     //Turning the filter off should make the path return.
     g_settings->minMeanHitIdentity.on = false;
-    errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                   testFile("test_query_paths.fasta"));
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                   testFile("test_query_paths.fasta")));
     query2Paths = g_graphSearch->query(1)->getPaths();
     QCOMPARE(query2Paths.size(), 1);
     *g_settings = defaultSettings;
@@ -2083,23 +2078,20 @@ void BandageTests::blastQueryPaths() {
     //query3 has a length discrepancy of -20.
     g_settings->minLengthBaseDiscrepancy.on = true;
     g_settings->minLengthBaseDiscrepancy = -20;
-    errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                   testFile("test_query_paths.fasta"));
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                   testFile("test_query_paths.fasta")));
     query3Paths = g_graphSearch->query(2)->getPaths();
     QCOMPARE(query3Paths.size(), 1);
     g_settings->minLengthBaseDiscrepancy = -19;
-    errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                   testFile("test_query_paths.fasta"));
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                   testFile("test_query_paths.fasta")));
     query3Paths = g_graphSearch->query(2)->getPaths();
     QCOMPARE(query3Paths.size(), 0);
 
     //Turning the filter off should make the path return.
     g_settings->minLengthBaseDiscrepancy.on = false;
-    errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                   testFile("test_query_paths.fasta"));
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                   testFile("test_query_paths.fasta")));
     query3Paths = g_graphSearch->query(2)->getPaths();
     QCOMPARE(query3Paths.size(), 1);
     *g_settings = defaultSettings;
@@ -2107,38 +2099,33 @@ void BandageTests::blastQueryPaths() {
     //query4 has a length discrepancy of +20.
     g_settings->maxLengthBaseDiscrepancy.on = true;
     g_settings->maxLengthBaseDiscrepancy = 20;
-    errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                   testFile("test_query_paths.fasta"));
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                   testFile("test_query_paths.fasta")));
     query4Paths = g_graphSearch->query(3)->getPaths();
     QCOMPARE(query4Paths.size(), 1);
     g_settings->maxLengthBaseDiscrepancy = 19;
-    errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                   testFile("test_query_paths.fasta"));
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                   testFile("test_query_paths.fasta")));
     query4Paths = g_graphSearch->query(3)->getPaths();
     QCOMPARE(query4Paths.size(), 0);
 
     //Turning the filter off should make the path return.
     g_settings->maxLengthBaseDiscrepancy.on = false;
-    errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                   testFile("test_query_paths.fasta"));
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                   testFile("test_query_paths.fasta")));
     query4Paths = g_graphSearch->query(3)->getPaths();
     QCOMPARE(query4Paths.size(), 1);
     *g_settings = defaultSettings;
 
     //query5 has a path through 4 nodes.
     g_settings->maxQueryPathNodes = 4;
-    errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                   testFile("test_query_paths.fasta"));
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                   testFile("test_query_paths.fasta")));
     query5Paths = g_graphSearch->query(4)->getPaths();
     QCOMPARE(query5Paths.size(), 1);
     g_settings->maxQueryPathNodes = 3;
-    errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                   testFile("test_query_paths.fasta"));
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                   testFile("test_query_paths.fasta")));
     query5Paths = g_graphSearch->query(4)->getPaths();
     QCOMPARE(query5Paths.size(), 0);
     *g_settings = defaultSettings;
@@ -2149,9 +2136,8 @@ void BandageTests::blastQueryPaths() {
     g_settings->maxLengthPercentage.on = false;
     g_settings->minLengthBaseDiscrepancy.on = false;
     g_settings->maxLengthBaseDiscrepancy.on = false;
-    errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                   testFile("test_query_paths.fasta"));
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                   testFile("test_query_paths.fasta")));
     query6Paths = g_graphSearch->query(5)->getPaths();
     query7Paths = g_graphSearch->query(6)->getPaths();
     QCOMPARE(query6Paths.size(), 1);
@@ -2161,17 +2147,15 @@ void BandageTests::blastQueryPaths() {
     //and then query 7.
     g_settings->maxLengthBaseDiscrepancy.on = true;
     g_settings->maxLengthBaseDiscrepancy = 1999;
-    errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                   testFile("test_query_paths.fasta"));
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                   testFile("test_query_paths.fasta")));
     query6Paths = g_graphSearch->query(5)->getPaths();
     query7Paths = g_graphSearch->query(6)->getPaths();
     QCOMPARE(query6Paths.size(), 1);
     QCOMPARE(query7Paths.size(), 0);
     g_settings->maxLengthBaseDiscrepancy = 2000;
-    errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                   testFile("test_query_paths.fasta"));
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                   testFile("test_query_paths.fasta")));
     query6Paths = g_graphSearch->query(5)->getPaths();
     query7Paths = g_graphSearch->query(6)->getPaths();
     QCOMPARE(query6Paths.size(), 1);
@@ -3156,9 +3140,8 @@ void BandageTests::graphScopePathsWalksAndErrors() {
                        errorTitle, errorMessage), 0);
     QCOMPARE(errorTitle, QString("No hits"));
 
-    auto errorString = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                        testFile("test_queries1.fasta"));
-    QCOMPARE(errorString, "");
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                        testFile("test_queries1.fasta")));
     g_settings->doubleMode = false;
     const int allHits = drawScope(graph::Scope::aroundHits(g_graphSearch->queries(), "all"),
                                   errorTitle, errorMessage);
@@ -3628,11 +3611,10 @@ void BandageTests::minimap2Search() {
     const QString fastaPath = tempFile("minimap2-query.fasta");
     QVERIFY(writeTextFile(fastaPath, ">window\n" + window + "\n"));
     g_graphSearch = search::GraphSearch::get(search::Minimap2, QDir(m_tmpDir.path()));
-    QString error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, fastaPath, false, "-x sr --for-only");
-    QVERIFY2(error.isEmpty(), qPrintable(error));
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, fastaPath, false, "-x sr --for-only"));
     search::Query *windowQuery = g_graphSearch->getQueryFromName("window");
     QVERIFY(windowQuery != nullptr);
-    QVERIFY2(!windowQuery->getHits().empty(), qPrintable(error));
+    QVERIFY(!windowQuery->getHits().empty());
     bool covered = false;
     for (const auto &hit : windowQuery->getHits()) {
         if (hit->m_node != node && hit->m_node != node.reverse())
@@ -3645,8 +3627,9 @@ void BandageTests::minimap2Search() {
     const QString proteinPath = tempFile("minimap2-protein.fasta");
     QVERIFY(writeTextFile(proteinPath, ">pep\nMKTLLILF\n"));
     g_graphSearch = search::GraphSearch::get(search::Minimap2, QDir(m_tmpDir.path()));
-    error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, proteinPath);
-    QVERIFY(error.contains("Cannot handle non-nucleotide query"));
+    REQUIRE_SEARCH_ERROR_CONTAINS(
+            g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, proteinPath),
+            "Cannot handle non-nucleotide query");
     for (auto *query : g_graphSearch->queries().queries())
         QCOMPARE(query->getHits().size(), 0u);
 }
@@ -3669,8 +3652,7 @@ void BandageTests::hmmerSearch() {
                                 "--dna");
     QVERIFY2(hmmError.isEmpty(), qPrintable(hmmError));
     g_graphSearch = search::GraphSearch::get(search::NHMMER, QDir(m_tmpDir.path()));
-    QString error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, nuclHmm);
-    QVERIFY2(error.isEmpty(), qPrintable(error));
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, nuclHmm));
     bool nuclHit = false;
     for (auto *query : g_graphSearch->queries().queries()) {
         QCOMPARE(query->getSequenceType(), search::NUCLEOTIDE);
@@ -3688,8 +3670,7 @@ void BandageTests::hmmerSearch() {
                         "--amino");
     QVERIFY2(hmmError.isEmpty(), qPrintable(hmmError));
     g_graphSearch = search::GraphSearch::get(search::NHMMER, QDir(m_tmpDir.path()));
-    error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, aaHmm);
-    QVERIFY2(error.isEmpty(), qPrintable(error));
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, aaHmm));
     QCOMPARE(g_graphSearch->annotationGroupName(), QString("HMMER hits"));
     bool proteinHit = false;
     for (auto *query : g_graphSearch->queries().queries()) {
@@ -3719,8 +3700,7 @@ void BandageTests::diamondSearch() {
     const QString nuclPath = tempFile("diamond-nucl.fasta");
     QVERIFY(writeTextFile(nuclPath, ">nucl\n" + sequence + "\n"));
     g_graphSearch = search::GraphSearch::get(search::DIAMOND, QDir(m_tmpDir.path()));
-    QString error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, nuclPath, false);
-    QVERIFY2(error.isEmpty(), qPrintable(error));
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, nuclPath, false));
     QCOMPARE(g_graphSearch->annotationGroupName(), QString("DIAMOND hits"));
     search::Query *nuclQuery = g_graphSearch->getQueryFromName("nucl");
     QVERIFY(nuclQuery != nullptr);
@@ -3755,8 +3735,7 @@ void BandageTests::diamondSearch() {
     const QString protPath = tempFile("diamond-prot.fasta");
     QVERIFY(writeTextFile(protPath, ">prot\nDTREDDLLGSVRGRTAGAGLIRN\n"));
     g_graphSearch = search::GraphSearch::get(search::DIAMOND, QDir(m_tmpDir.path()));
-    error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, protPath, false);
-    QVERIFY2(error.isEmpty(), qPrintable(error));
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, protPath, false));
     search::Query *protQuery = g_graphSearch->getQueryFromName("prot");
     QVERIFY(protQuery != nullptr);
     QCOMPARE(protQuery->getSequenceType(), search::PROTEIN);
@@ -3784,8 +3763,7 @@ void BandageTests::diamondSearch() {
     g_settings->bitScoreFilter.on = true;
     g_settings->bitScoreFilter = 1000.0;
     g_graphSearch = search::GraphSearch::get(search::DIAMOND, QDir(m_tmpDir.path()));
-    error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, protPath, false);
-    QVERIFY2(error.isEmpty(), qPrintable(error));
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, protPath, false));
     QCOMPARE(g_graphSearch->getQueryFromName("prot")->hitCount(), 0u);
     *g_settings = defaultSettings;
 
@@ -3796,8 +3774,7 @@ void BandageTests::diamondSearch() {
                                    "P\tp1\ts+\t*\n"));
     requireGraphLoad(pathGfa);
     g_graphSearch = search::GraphSearch::get(search::DIAMOND, QDir(m_tmpDir.path()));
-    error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, protPath, true);
-    QVERIFY2(error.isEmpty(), qPrintable(error));
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, protPath, true));
     QVERIFY2(g_graphSearch->getQueryFromName("prot")->getPathCount() > 0,
              "no query paths found from the DIAMOND path hits");
 }
@@ -3814,8 +3791,7 @@ void BandageTests::mmseqs2Search() {
     const QString nuclPath = tempFile("mmseqs2-nucl.fasta");
     QVERIFY(writeTextFile(nuclPath, ">nucl\n" + sequence + "\n"));
     g_graphSearch = search::GraphSearch::get(search::MMSEQS2, QDir(m_tmpDir.path()));
-    QString error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, nuclPath, false);
-    QVERIFY2(error.isEmpty(), qPrintable(error));
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, nuclPath, false));
     QCOMPARE(g_graphSearch->annotationGroupName(), QString("MMseqs2 hits"));
     search::Query *nuclQuery = g_graphSearch->getQueryFromName("nucl");
     QVERIFY(nuclQuery != nullptr);
@@ -3848,8 +3824,7 @@ void BandageTests::mmseqs2Search() {
     const QString protPath = tempFile("mmseqs2-prot.fasta");
     QVERIFY(writeTextFile(protPath, ">prot\nDTREDDLLGSVRGRTAGAGLIRN\n"));
     g_graphSearch = search::GraphSearch::get(search::MMSEQS2, QDir(m_tmpDir.path()));
-    error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, protPath, false);
-    QVERIFY2(error.isEmpty(), qPrintable(error));
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, protPath, false));
     search::Query *protQuery = g_graphSearch->getQueryFromName("prot");
     QVERIFY(protQuery != nullptr);
     QCOMPARE(protQuery->getSequenceType(), search::PROTEIN);
@@ -3875,8 +3850,7 @@ void BandageTests::mmseqs2Search() {
     g_settings->bitScoreFilter.on = true;
     g_settings->bitScoreFilter = 1000.0;
     g_graphSearch = search::GraphSearch::get(search::MMSEQS2, QDir(m_tmpDir.path()));
-    error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, protPath, false);
-    QVERIFY2(error.isEmpty(), qPrintable(error));
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, protPath, false));
     QCOMPARE(g_graphSearch->getQueryFromName("prot")->hitCount(), 0u);
     *g_settings = defaultSettings;
 
@@ -3887,8 +3861,7 @@ void BandageTests::mmseqs2Search() {
                                    "P\tp1\ts+\t*\n"));
     requireGraphLoad(pathGfa);
     g_graphSearch = search::GraphSearch::get(search::MMSEQS2, QDir(m_tmpDir.path()));
-    error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, protPath, true);
-    QVERIFY2(error.isEmpty(), qPrintable(error));
+    REQUIRE_SEARCH_OK(g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, protPath, true));
     QVERIFY2(g_graphSearch->getQueryFromName("prot")->getPathCount() > 0,
              "no query paths found from the MMseqs2 path hits");
 
@@ -3897,8 +3870,9 @@ void BandageTests::mmseqs2Search() {
     const QString shortPath = tempFile("mmseqs2-short.fasta");
     QVERIFY(writeTextFile(shortPath, ">short\nATGAAAACC\n"));
     g_graphSearch = search::GraphSearch::get(search::MMSEQS2, QDir(m_tmpDir.path()));
-    error = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, shortPath, false);
-    QVERIFY2(error.contains("too short"), qPrintable(error));
+    REQUIRE_SEARCH_ERROR_CONTAINS(
+            g_graphSearch->doAutoGraphSearch(*g_assemblyGraph, shortPath, false),
+            "too short");
 }
 
 void BandageTests::gfaJumpsOverlapsAndFastaCircularity() {

@@ -16,6 +16,7 @@
 // along with Bandage.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "graphsearch.h"
+#include "common.h"
 #include "graph/annotationsmanager.h"
 
 #include "graph/assemblygraph.h"
@@ -32,7 +33,10 @@ GraphSearch::GraphSearch(const QDir &workDir, QObject *parent)
     : QObject(parent),
       m_queries(), m_tempDirectory(workDir.filePath("bandage_temp_XXXXXX")) {
     if (!m_tempDirectory.isValid())
-        m_lastError = "A temporary directory could not be created.  Graph search functionality will not be available. Error: " + m_tempDirectory.errorString();
+        m_tempDirError =
+                "A temporary directory could not be created.  Graph search "
+                "functionality will not be available. Error: " +
+                m_tempDirectory.errorString().toStdString();
 }
 
 GraphSearch::~GraphSearch() {
@@ -48,6 +52,12 @@ void GraphSearch::cleanUp() {
     clearHits();
     m_queries.clearAllQueries();
     emptyTempDirectory();
+}
+
+bandage::Error GraphSearch::ensureReady() const {
+    if (ready())
+        return bandage::Error::success();
+    return searchTextError("Graph search unavailable", m_tempDirError);
 }
 
 #ifdef Q_OS_WIN32
@@ -128,11 +138,11 @@ QString GraphSearch::cleanQueryName(QString queryName) {
 }
 
 GraphSearch::DbBuildFinishedRAII::~DbBuildFinishedRAII() {
-    emit m_search->finishedDbBuild(m_search->lastError());
+    emit m_search->finishedDbBuild();
 }
 
 GraphSearch::GraphSearchFinishedRAII::~GraphSearchFinishedRAII() {
-    emit m_search->finishedSearch(m_search->lastError());
+    emit m_search->finishedSearch();
 }
 
 

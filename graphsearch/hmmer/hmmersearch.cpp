@@ -20,6 +20,7 @@
 
 #include "graph/debruijnnode.h"
 #include "graphsearch/common.h"
+#include "graphsearch/hit.h"
 #include "graphsearch/query.h"
 #include "program/globals.h"
 #include "program/settings.h"
@@ -40,34 +41,32 @@ using namespace search;
 HmmerSearch::HmmerSearch(const QDir &workDir, QObject *parent)
         : GraphSearch(workDir, parent) {}
 
-bool HmmerSearch::findTools() {
-    if (!findProgram("nhmmer", &m_nhmmerCommand)) {
-        m_lastError = "Error: The program nhmmer was not found.";
-        return false;
-    }
+bandage::Error HmmerSearch::findTools() {
+    if (!findProgram("nhmmer", &m_nhmmerCommand))
+        return searchTextError("HMMER", "The program nhmmer was not found.");
 
-    if (!findProgram("hmmsearch", &m_hmmerCommand)) {
-        m_lastError = "Error: The program hmmsearch was not found.";
-        return false;
-    }
+    if (!findProgram("hmmsearch", &m_hmmerCommand))
+        return searchTextError("HMMER", "The program hmmsearch was not found.");
 
-    return true;
+    return bandage::Error::success();
 }
 
-QString HmmerSearch::buildDatabase(const AssemblyGraph &graph, bool includePaths) {
+bandage::Error HmmerSearch::buildDatabase(const AssemblyGraph &graph, bool includePaths) {
     DbBuildFinishedRAII watcher(this);
 
-    m_lastError = "";
-    if (!findTools())
-        return m_lastError;
+    if (auto E = findTools())
+        return E;
 
     if (m_buildDb)
-        return (m_lastError = "Building is already in progress");
+        return searchTextError("HMMER database", "Building is already in progress");
+
+    m_cancelBuildDatabase = false;
 
     {
         QFile file(temporaryDir().filePath("all_nodes.fna"));
         if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
-            return (m_lastError = "Failed to open: " + file.fileName());
+            return searchTextError("HMMER database",
+                                   ("Failed to open: " + file.fileName()).toStdString());
 
         QTextStream out(&file);
         // nhmmer alphabet detection has a bug (https://github.com/tseemann/barrnap/issues/54)
@@ -82,7 +81,8 @@ QString HmmerSearch::buildDatabase(const AssemblyGraph &graph, bool includePaths
         }
 
         if (!longest)
-            return (m_lastError = "Cannot build the hmmer input set as this graph contains no sequences");
+            return searchTextError("HMMER database",
+                                   "Cannot build the hmmer input set as this graph contains no sequences");
 
         const OrientedNode first(longest, false);
         out << first.getFasta(true, false, false);
@@ -95,13 +95,13 @@ QString HmmerSearch::buildDatabase(const AssemblyGraph &graph, bool includePaths
             out << node.getFasta(true, false, false);
         }
         if (m_cancelBuildDatabase)
-            return (m_lastError = "Build cancelled.");
+            return searchTextError("HMMER database", "Build cancelled.");
 
         if (includePaths) {
             std::string key;
             for (auto it = graph.m_deBruijnGraphPaths.begin(); it != graph.m_deBruijnGraphPaths.end(); ++it) {
                 if (m_cancelBuildDatabase)
-                    return (m_lastError = "Build cancelled.");
+                    return searchTextError("HMMER database", "Build cancelled.");
 
                 it.key(key);
                 out << it.value().getFasta(key.c_str());
@@ -113,18 +113,19 @@ QString HmmerSearch::buildDatabase(const AssemblyGraph &graph, bool includePaths
     {
         QFile file(temporaryDir().filePath("all_nodes.faa"));
         if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
-            return (m_lastError = "Failed to open: " + file.fileName());
+            return searchTextError("HMMER database",
+                                   ("Failed to open: " + file.fileName()).toStdString());
 
         QTextStream out(&file);
         if (!writeThreeFrameAaFasta(out, graph, includePaths,
                                     [this] { return m_cancelBuildDatabase; }))
-            return (m_lastError = "Build cancelled.");
+            return searchTextError("HMMER database", "Build cancelled.");
     }
 
-    return m_lastError;
+    return bandage::Error::success();
 }
 
-QString HmmerSearch::doSearch(QString extraParameters) {
+bandage::Error HmmerSearch::doSearch(QString extraParameters) {
     return doSearch(queries(), extraParameters);
 }
 
@@ -146,27 +147,29 @@ buildHitsFromTblOut(QString hmmerOutput, Queries &queries);
 static std::pair<NodeHits, PathHits>
 buildHitsFromDomTblOut(QString hmmerOutput, Queries &queries);
 
-QString HmmerSearch::doSearch(Queries &queries, QString extraParameters) {
+bandage::Error HmmerSearch::doSearch(Queries &queries, QString extraParameters) {
     GraphSearchFinishedRAII watcher(this);
-    m_lastError = "";
-    if (!findTools())
-        return m_lastError;
+
+    if (auto E = findTools())
+        return E;
+
+    m_cancelSearch = false;
 
     NodeHits nnodeHits; PathHits npathHits;
     if (queries.getQueryCount(NUCLEOTIDE) > 0 && !m_cancelSearch) {
-        QString hmmerOutput = doOneSearch(NUCLEOTIDE, queries, extraParameters);
-        if (!m_lastError.isEmpty())
-            return m_lastError;
-        std::tie(nnodeHits, npathHits) = buildHitsFromTblOut(hmmerOutput, queries);
+        auto maybeOutput = doOneSearch(NUCLEOTIDE, queries, extraParameters);
+        if (!maybeOutput)
+            return maybeOutput.takeError();
+        std::tie(nnodeHits, npathHits) = buildHitsFromTblOut(*maybeOutput, queries);
         queries.addNodeHits(nnodeHits);
     }
 
     NodeHits pnodeHits; PathHits ppathHits;
     if (queries.getQueryCount(PROTEIN) > 0 && !m_cancelSearch) {
-        QString hmmerOutput = doOneSearch(PROTEIN, queries, extraParameters);
-        if (!m_lastError.isEmpty())
-            return m_lastError;
-        std::tie(pnodeHits, ppathHits) = buildHitsFromDomTblOut(hmmerOutput, queries);
+        auto maybeOutput = doOneSearch(PROTEIN, queries, extraParameters);
+        if (!maybeOutput)
+            return maybeOutput.takeError();
+        std::tie(pnodeHits, ppathHits) = buildHitsFromDomTblOut(*maybeOutput, queries);
         queries.addNodeHits(pnodeHits);
     }
 
@@ -175,31 +178,25 @@ QString HmmerSearch::doSearch(Queries &queries, QString extraParameters) {
     queries.addPathHits(ppathHits);
     queries.searchOccurred();
 
-    return m_lastError;
+    return bandage::Error::success();
 }
 
-QString HmmerSearch::doOneSearch(search::QuerySequenceType sequenceType,
-                                 Queries &queries, QString extraParameters) {
+bandage::Expected<QString> HmmerSearch::doOneSearch(search::QuerySequenceType sequenceType,
+                                                    Queries &queries, QString extraParameters) {
     // FIXME: Do we need proper mutex here?
-    if (m_doSearch) {
-        m_lastError = "Search is already in progress";
-        return "";
-    }
+    if (m_doSearch)
+        return searchTextError("HMMER search", "Search is already in progress");
 
     QTemporaryFile tmpQueryFile(temporaryDir().filePath("queries.XXXXXX.hmm"));
-    if (!tmpQueryFile.open()) {
-        m_lastError = "Failed to create temporary query file";
-        return "";
-    }
+    if (!tmpQueryFile.open())
+        return searchTextError("HMMER search", "Failed to create temporary query file");
 
     writeQueryFile(&tmpQueryFile, queries, sequenceType);
     tmpQueryFile.flush();
 
     QTemporaryFile tmpOutFile(temporaryDir().filePath("hits.XXXXXX.tblout"));
-    if (!tmpOutFile.open()) {
-        m_lastError = "Failed to create temporary output file";
-        return "";
-    }
+    if (!tmpOutFile.open())
+        return searchTextError("HMMER search", "Failed to create temporary output file");
 
     tmpOutFile.setAutoRemove(false);
 
@@ -218,54 +215,47 @@ QString HmmerSearch::doOneSearch(search::QuerySequenceType sequenceType,
     bool finished = m_doSearch->waitForFinished(-1);
 
     if (m_doSearch->exitCode() != 0 || !finished) {
-        if (m_cancelSearch) {
-            m_lastError = "HMMER search cancelled.";
-        } else {
-            m_lastError = "There was a problem running the HMMER search";
-            QString stdErr = m_doSearch->readAllStandardError();
-            m_lastError += stdErr.isEmpty() ? "." : ":\n\n" + stdErr;
-        }
+        bandage::Error err = m_cancelSearch
+                ? searchTextError("HMMER search", "HMMER search cancelled.")
+                : [&] {
+                      QString stdErr = m_doSearch->readAllStandardError();
+                      QString message = "There was a problem running the HMMER search";
+                      message += stdErr.isEmpty() ? "." : ":\n\n" + stdErr;
+                      return searchTextError("HMMER search", message.toStdString());
+                  }();
 
+        m_doSearch->deleteLater();
         m_doSearch = nullptr;
-        return "";
+        return err;
     }
 
     QString hmmerOutput = tmpOutFile.readAll();
     m_doSearch->deleteLater();
     m_doSearch = nullptr;
 
-    if (m_cancelSearch) {
-        m_lastError = "HMMER search cancelled";
-        return "";
-    }
+    if (m_cancelSearch)
+        return searchTextError("HMMER search", "HMMER search cancelled");
 
-    m_lastError = "";
     return hmmerOutput;
 }
 
-QString HmmerSearch::doAutoGraphSearch(const AssemblyGraph &graph, QString queriesFilename,
-                                       bool includePaths,
-                                       QString extraParameters) {
+bandage::Error HmmerSearch::doAutoGraphSearch(const AssemblyGraph &graph, QString queriesFilename,
+                                              bool includePaths,
+                                              QString extraParameters) {
     cleanUp();
 
-    QString maybeError = buildDatabase(graph, includePaths); // It is expected that buildDatabase will setup last error as well
-    if (!maybeError.isEmpty())
-        return maybeError;
+    if (auto E = buildDatabase(graph, includePaths))
+        return E;
 
-    loadQueriesFromFile(queriesFilename);
+    if (auto loaded = loadQueriesFromFile(queriesFilename); !loaded)
+        return loaded.takeError();
 
-    maybeError = doSearch(queries(), extraParameters);
-    if (!maybeError.isEmpty())
-        return maybeError;
-
-    return "";
+    return doSearch(queries(), extraParameters);
 }
 
-// This function returns the number of queries loaded from the HMM file.
-int HmmerSearch::loadQueriesFromFile(QString fullFileName) {
-    m_lastError = "";
-    if (!findTools())
-        return 0;
+bandage::Expected<int> HmmerSearch::loadQueriesFromFile(QString fullFileName) {
+    if (auto E = findTools())
+        return E;
 
     int queriesBefore = int(getQueryCount());
 
@@ -275,8 +265,8 @@ int HmmerSearch::loadQueriesFromFile(QString fullFileName) {
     std::vector<bool> queryProtHmms;
     if (!utils::readHmmFile(fullFileName,
                             queryNames, queryLengths, querySequences, queryProtHmms)) {
-        m_lastError = "Failed to parse HMM file: " + fullFileName;
-        return 0;
+        return searchTextError("Load queries",
+                               ("Failed to parse HMM file: " + fullFileName).toStdString());
     }
 
     for (size_t i = 0; i < queryNames.size(); ++i)
@@ -285,14 +275,10 @@ int HmmerSearch::loadQueriesFromFile(QString fullFileName) {
                                    queryProtHmms[i] ? 'F' : 'N'),
                            querySequences[i]));
 
-    int queriesAfter = int(getQueryCount());
-    return queriesAfter - queriesBefore;
+    return int(getQueryCount()) - queriesBefore;
 }
 
 void HmmerSearch::cancelDatabaseBuild() {
-    if (!m_buildDb)
-        return;
-
     m_cancelBuildDatabase = true;
     if (m_buildDb)
         m_buildDb->kill();
@@ -400,10 +386,6 @@ buildHitsFromDomTblOut(QString hmmerOutput,
 
         QString nodeLabel = alignmentParts[0];
         QString queryName = alignmentParts[3];
-
-        double percentIdentity = -1;
-        int numberMismatches = -1;
-        int numberGapOpens = -1;
 
         int queryStart = alignmentParts[15].toInt();
         int queryEnd = alignmentParts[16].toInt();

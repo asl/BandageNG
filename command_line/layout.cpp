@@ -66,17 +66,16 @@ int handleLayoutCmd(QApplication *app,
         return 1;
 
     if (cli.count("--query")) {
-        if (!g_graphSearch->ready()) {
-            err << g_graphSearch->lastError() << Qt::endl;
+        if (auto E = g_graphSearch->ensureReady()) {
+            writeTextError(err, std::move(E));
             return 1;
         }
 
-        QString searchError = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                              g_settings->queryFilename,
-                                                              false, /* include paths */
-                                                              g_settings->searchParameters);
-        if (!searchError.isEmpty()) {
-            err << searchError << Qt::endl;
+        if (auto E = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                      g_settings->queryFilename,
+                                                      false, /* include paths */
+                                                      g_settings->searchParameters)) {
+            writeTextError(err, std::move(E));
             return 1;
         }
     }

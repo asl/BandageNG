@@ -98,19 +98,19 @@ int handleQueryPathsCmd(QApplication *app,
     if (!loadAssemblyGraph(inputFile, err))
         return 1;
 
-    if (!g_graphSearch->ready()) {
-        err << g_graphSearch->lastError() << Qt::endl;
+    if (auto E = g_graphSearch->ensureReady()) {
+        writeTextError(err, std::move(E));
         return 1;
     }
     out << "done" << Qt::endl;
 
     log(QString("Running %1 search... ").arg(g_graphSearch->name()).leftJustified(25));
-    QString searchError = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
-                                                          g_settings->queryFilename,
-                                                          cmd.m_gfaPaths,
-                                                          g_settings->searchParameters);
-    if (!searchError.isEmpty()) {
-        err << Qt::endl << searchError << Qt::endl;
+    if (auto E = g_graphSearch->doAutoGraphSearch(*g_assemblyGraph,
+                                                  g_settings->queryFilename,
+                                                  cmd.m_gfaPaths,
+                                                  g_settings->searchParameters)) {
+        err << Qt::endl;
+        writeTextError(err, std::move(E));
         return 1;
     }
     out << "done" << Qt::endl;

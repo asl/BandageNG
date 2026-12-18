@@ -18,10 +18,13 @@
 #pragma once
 
 #include "queries.h"
+#include "program/error.h"
 
 #include <QDir>
 #include <QString>
 #include <QTemporaryDir>
+
+#include <string>
 
 namespace search {
 enum GraphSearchKind {
@@ -79,18 +82,18 @@ public:
     void cleanUp();
 
     [[nodiscard]] bool ready() const { return m_tempDirectory.isValid(); }
+    [[nodiscard]] bandage::Error ensureReady() const;
     [[nodiscard]] const QTemporaryDir &temporaryDir() const { return m_tempDirectory; }
-    [[nodiscard]] QString lastError() const { return m_lastError; }
 
     void emptyTempDirectory() const;
 
-    virtual int loadQueriesFromFile(QString fullFileName) = 0;
-    virtual QString buildDatabase(const AssemblyGraph &graph, bool includePaths = true) = 0;
-    virtual QString doSearch(QString extraParameters) = 0;
-    virtual QString doSearch(search::Queries &queries, QString extraParameters) = 0;
-    virtual QString doAutoGraphSearch(const AssemblyGraph &graph, QString queriesFilename,
-                                      bool includePaths = false,
-                                      QString extraParameters = "") = 0;
+    virtual bandage::Expected<int> loadQueriesFromFile(QString fullFileName) = 0;
+    virtual bandage::Error buildDatabase(const AssemblyGraph &graph, bool includePaths = true) = 0;
+    virtual bandage::Error doSearch(QString extraParameters) = 0;
+    virtual bandage::Error doSearch(search::Queries &queries, QString extraParameters) = 0;
+    virtual bandage::Error doAutoGraphSearch(const AssemblyGraph &graph, QString queriesFilename,
+                                             bool includePaths = false,
+                                             QString extraParameters = "") = 0;
     [[nodiscard]] virtual QString name() const = 0;
     [[nodiscard]] virtual QString queryFormat() const = 0;
     [[nodiscard]] virtual QString annotationGroupName() const = 0;
@@ -109,15 +112,13 @@ public slots:
     virtual void cancelSearch() {};
 
 signals:
-    void finishedDbBuild(QString error);
-    void finishedSearch(QString error);
-
-protected:
-    QString m_lastError;
+    void finishedDbBuild();
+    void finishedSearch();
 
 private:
     Queries m_queries;
     QTemporaryDir m_tempDirectory;
+    std::string m_tempDirError;
 };
 
 }

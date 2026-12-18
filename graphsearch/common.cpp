@@ -78,15 +78,14 @@ void writeFastaQueries(QFile &file, const Queries &queries) {
     }
 }
 
-int loadFastaQueries(GraphSearch &search, const QString &path, QString *error) {
+bandage::Expected<int> loadFastaQueries(GraphSearch &search, const QString &path) {
     int queriesBefore = int(search.getQueryCount());
 
     std::vector<QString> queryNames;
     std::vector<QByteArray> querySequences;
     if (!utils::readFastxFile(path, queryNames, querySequences)) {
-        if (error)
-            *error = "Failed to parse FASTA file: " + path;
-        return 0;
+        return searchTextError("Load queries",
+                               ("Failed to parse FASTA file: " + path).toStdString());
     }
 
     for (size_t i = 0; i < queryNames.size(); ++i) {

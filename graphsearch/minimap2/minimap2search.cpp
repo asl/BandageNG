@@ -35,29 +35,28 @@ using namespace search;
 Minimap2Search::Minimap2Search(const QDir &workDir, QObject *parent)
         : GraphSearch(workDir, parent) {}
 
-bool Minimap2Search::findTools() {
-    if (!findProgram("minimap2", &m_minimap2Command)) {
-        m_lastError = "Error: The program minimap2 was not found.";
-        return false;
-    }
+bandage::Error Minimap2Search::findTools() {
+    if (!findProgram("minimap2", &m_minimap2Command))
+        return searchTextError("Minimap2", "The program minimap2 was not found.");
 
-    return true;
+    return bandage::Error::success();
 }
 
-QString Minimap2Search::buildDatabase(const AssemblyGraph &graph, bool includePaths) {
+bandage::Error Minimap2Search::buildDatabase(const AssemblyGraph &graph, bool includePaths) {
     DbBuildFinishedRAII watcher(this);
-    m_lastError = "";
-    if (!findTools())
-        return m_lastError;
+
+    if (auto E = findTools())
+        return E;
 
     if (m_buildDb)
-        return (m_lastError = "Building is already in progress");
+        return searchTextError("Minimap2 database", "Building is already in progress");
 
     m_cancelBuildDatabase = false;
 
     QFile file(temporaryDir().filePath("all_nodes.fasta"));
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
-        return (m_lastError = "Failed to open: " + file.fileName());
+        return searchTextError("Minimap2 database",
+                               ("Failed to open: " + file.fileName()).toStdString());
 
     {
         QTextStream out(&file);
@@ -67,13 +66,13 @@ QString Minimap2Search::buildDatabase(const AssemblyGraph &graph, bool includePa
             out << node.getFasta(true, false, false);
         }
         if (m_cancelBuildDatabase)
-            return (m_lastError = "Build cancelled.");
+            return searchTextError("Minimap2 database", "Build cancelled.");
 
         if (includePaths) {
             std::string key;
             for (auto it = graph.m_deBruijnGraphPaths.begin(); it != graph.m_deBruijnGraphPaths.end(); ++it) {
                 if (m_cancelBuildDatabase)
-                    return (m_lastError = "Build cancelled.");
+                    return searchTextError("Minimap2 database", "Build cancelled.");
 
                 it.key(key);
                 out << it.value().getFasta(key.c_str());
@@ -91,12 +90,13 @@ QString Minimap2Search::buildDatabase(const AssemblyGraph &graph, bool includePa
     }
 
     if (!atLeastOneSequence)
-        return (m_lastError = "Cannot build the Minimap2 database as this graph contains no sequences");
+        return searchTextError("Minimap2 database",
+                               "Cannot build the Minimap2 database as this graph contains no sequences");
 
-    return m_lastError;
+    return bandage::Error::success();
 }
 
-QString Minimap2Search::doSearch(QString extraParameters) {
+bandage::Error Minimap2Search::doSearch(QString extraParameters) {
     return doSearch(queries(), extraParameters);
 }
 
@@ -162,25 +162,27 @@ buildHitsFromPAF(const QString &PAF,
     return { nodeHits, pathHits };
 }
 
-QString Minimap2Search::doSearch(Queries &queries, QString extraParameters) {
+bandage::Error Minimap2Search::doSearch(Queries &queries, QString extraParameters) {
     GraphSearchFinishedRAII watcher(this);
 
-    m_lastError = "";
-    if (!findTools())
-        return m_lastError;
+    if (auto E = findTools())
+        return E;
 
     // FIXME: Do we need proper mutex here?
     if (m_doSearch)
-        return (m_lastError = "Search is already in progress");
+        return searchTextError("Minimap2 search", "Search is already in progress");
 
     for (const auto *query: queries.queries()) {
         if (query->getSequenceType() != search::NUCLEOTIDE)
-            return (m_lastError = "Cannot handle non-nucleotide query: " + query->getName() + ". Remove it and retry search.");
+            return searchTextError(
+                    "Minimap2 search",
+                    ("Cannot handle non-nucleotide query: " + query->getName() +
+                     ". Remove it and retry search.").toStdString());
     }
 
     QTemporaryFile tmpFile(temporaryDir().filePath("queries.XXXXXX.fasta"));
     if (!tmpFile.open())
-        return (m_lastError = "Failed to create temporary query file");
+        return searchTextError("Minimap2 search", "Failed to create temporary query file");
 
     writeFastaQueries(tmpFile, queries);
     tmpFile.flush();
@@ -197,18 +199,19 @@ QString Minimap2Search::doSearch(Queries &queries, QString extraParameters) {
     bool finished = m_doSearch->waitForFinished(-1);
 
     if (m_doSearch->exitCode() != 0 || !finished) {
-        if (m_cancelSearch) {
-            m_lastError = "Minimap2 search cancelled.";
-        } else {
-            m_lastError = "There was a problem running the Minimap2 search";
-            QString stdErr = m_doSearch->readAllStandardError();
-            m_lastError += stdErr.isEmpty() ? "." : ":\n\n" + stdErr;
-        }
+        bandage::Error err = m_cancelSearch
+                ? searchTextError("Minimap2 search", "Minimap2 search cancelled.")
+                : [&] {
+                      QString stdErr = m_doSearch->readAllStandardError();
+                      QString message = "There was a problem running the Minimap2 search";
+                      message += stdErr.isEmpty() ? "." : ":\n\n" + stdErr;
+                      return searchTextError("Minimap2 search", message.toStdString());
+                  }();
 
         m_doSearch->deleteLater();
         m_doSearch = nullptr;
 
-        return m_lastError;
+        return err;
     }
 
     QString minimap2Output = m_doSearch->readAllStandardOutput();
@@ -216,7 +219,7 @@ QString Minimap2Search::doSearch(Queries &queries, QString extraParameters) {
     m_doSearch = nullptr;
 
     if (m_cancelSearch)
-        return (m_lastError = "Minimap2 search cancelled");
+        return searchTextError("Minimap2 search", "Minimap2 search cancelled");
 
     auto [nodeHits, pathHits] = buildHitsFromPAF(minimap2Output, queries);
     queries.addNodeHits(nodeHits);
@@ -224,39 +227,30 @@ QString Minimap2Search::doSearch(Queries &queries, QString extraParameters) {
     queries.addPathHits(pathHits);
     queries.searchOccurred();
 
-    m_lastError = "";
-
-    return m_lastError;
+    return bandage::Error::success();
 }
 
-QString Minimap2Search::doAutoGraphSearch(const AssemblyGraph &graph, QString queriesFilename,
-                                          bool includePaths,
-                                          QString extraParameters) {
+bandage::Error Minimap2Search::doAutoGraphSearch(const AssemblyGraph &graph, QString queriesFilename,
+                                                 bool includePaths,
+                                                 QString extraParameters) {
     cleanUp();
 
-    QString maybeError = buildDatabase(graph, includePaths); // It is expected that buildDatabase will setup last error as well
-    if (!maybeError.isEmpty())
-        return maybeError;
+    if (auto E = buildDatabase(graph, includePaths))
+        return E;
 
-    loadQueriesFromFile(queriesFilename);
+    if (auto loaded = loadQueriesFromFile(queriesFilename); !loaded)
+        return loaded.takeError();
 
-    maybeError = doSearch(queries(), extraParameters);
-    if (!maybeError.isEmpty())
-        return maybeError;
-
-    return "";
+    return doSearch(queries(), extraParameters);
 }
 
-//This function returns the number of queries loaded from the FASTA file.
-int Minimap2Search::loadQueriesFromFile(QString fullFileName) {
-    m_lastError = "";
-    return loadFastaQueries(*this, fullFileName, &m_lastError);
+bandage::Expected<int> Minimap2Search::loadQueriesFromFile(QString fullFileName) {
+    return loadFastaQueries(*this, fullFileName);
 }
 
 void Minimap2Search::cancelDatabaseBuild() {
-    if (!m_buildDb)
-        return;
-
+    // Minimap2 "build" is a FASTA write with no QProcess; still set the flag
+    // so the write loop can stop.
     m_cancelBuildDatabase = true;
     if (m_buildDb)
         m_buildDb->kill();
