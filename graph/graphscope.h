@@ -37,7 +37,8 @@ enum GraphScope {
     AROUND_WALKS,
     AROUND_QUERY_HITS,
     DEPTH_RANGE,
-    AROUND_COMPONENT
+    AROUND_COMPONENT,
+    AROUND_REGION
 };
 
 namespace graph {
@@ -87,6 +88,10 @@ namespace graph {
         }
 
         QString walk() const {
+            return std::get<QString>(m_opt);
+        }
+
+        QString region() const {
             return std::get<QString>(m_opt);
         }
 
@@ -149,6 +154,15 @@ namespace graph {
 
         static Scope aroundComponent(QString nodes, QString paths = {}, QString walks = {});
 
+        static Scope aroundRegion(QString region, unsigned distance = 0) {
+            Scope res;
+            res.m_scope = AROUND_REGION;
+            res.m_opt = region;
+            res.m_distance = distance;
+
+            return res;
+        }
+
     private:
         Scope()
                 : m_scope(WHOLE_GRAPH), m_opt{nullptr}, m_distance(0) {}
@@ -160,7 +174,8 @@ namespace graph {
                 double minDepthRange, double maxDepthRange,
                 const search::Queries *queries, const QString& queryName,
                 const QString &pathName, unsigned distance = 0,
-                const QString &walkName = {});
+                const QString &walkName = {},
+                const QString &region = {});
 
     // The list may be empty: the whole-graph scope has no seeds. A failure is a
     // bandage::TextError with a title and a message.
