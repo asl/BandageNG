@@ -35,7 +35,6 @@
 
 #include <vector>
 #include <QPainter>
-#include <QSvgGenerator>
 
 #include <CLI/CLI.hpp>
 
@@ -180,8 +179,8 @@ int handleImageCmd(QApplication *app,
         height = width / sceneRectAspectRatio;
 
     bool success = true;
-    QPainter painter;
     if (pixelImage) {
+        QPainter painter;
         QImage image(width, height, QImage::Format_ARGB32);
         image.fill(Qt::white);
         painter.begin(&image);
@@ -191,16 +190,10 @@ int handleImageCmd(QApplication *app,
         success = image.save(QString::fromStdString(cmd.m_image.generic_string()));
         painter.end();
     } else { //SVG
-        QSvgGenerator generator;
-        generator.setFileName(QString::fromStdString(cmd.m_image.generic_string()));
-        generator.setSize(QSize(width, height));
-        generator.setViewBox(QRect(0, 0, width, height));
-        painter.begin(&generator);
-        painter.fillRect(0, 0, width, height, Qt::white);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setRenderHint(QPainter::TextAntialiasing);
-        scene.render(&painter);
-        painter.end();
+        success = BandageGraphicsScene::renderToSvg(
+                QString::fromStdString(cmd.m_image.generic_string()),
+                QSize(width, height),
+                [&](QPainter &painter) { scene.render(&painter); });
     }
 
     if (!success) {

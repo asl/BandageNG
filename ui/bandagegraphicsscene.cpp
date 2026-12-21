@@ -28,6 +28,9 @@
 #include "program/globals.h"
 #include "program/settings.h"
 
+#include <QPainter>
+#include <QSvgGenerator>
+
 #include <unordered_set>
 
 BandageGraphicsScene::BandageGraphicsScene(QObject *parent) :
@@ -465,4 +468,36 @@ void BandageGraphicsScene::addIncidentEdgeGraphics(DeBruijnEdge *edge, AssemblyG
         if (directionReady(from, to))
             graph.setReverseGraphicsItem(edge, makeItem(true));
     }
+}
+
+static bool renderToSvgGenerator(QSvgGenerator &generator, QSize size,
+                                 const std::function<void(QPainter &)> &renderFn) {
+    generator.setSize(size);
+    generator.setViewBox(QRect(0, 0, size.width(), size.height()));
+
+    QPainter painter;
+    if (!painter.begin(&generator))
+        return false;
+
+    painter.fillRect(0, 0, size.width(), size.height(), Qt::white);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setRenderHint(QPainter::TextAntialiasing);
+    renderFn(painter);
+    return painter.end();
+}
+
+bool BandageGraphicsScene::renderToSvg(const QString &fileName, QSize size,
+                                       const std::function<void(QPainter &)> &renderFn) {
+    QSvgGenerator generator;
+    generator.setFileName(fileName);
+    return renderToSvgGenerator(generator, size, renderFn);
+}
+
+bool BandageGraphicsScene::renderToSvg(QIODevice *outputDevice, QSize size,
+                                       const std::function<void(QPainter &)> &renderFn) {
+    if (outputDevice == nullptr)
+        return false;
+    QSvgGenerator generator;
+    generator.setOutputDevice(outputDevice);
+    return renderToSvgGenerator(generator, size, renderFn);
 }

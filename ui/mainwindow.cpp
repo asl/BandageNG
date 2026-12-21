@@ -69,7 +69,6 @@
 #include <QShortcut>
 #include <QMainWindow>
 #include <QDesktopServices>
-#include <QSvgGenerator>
 #include <QCompleter>
 #include <QStringListModel>
 #include <QtConcurrent>
@@ -1556,9 +1555,9 @@ void MainWindow::saveImageCurrentView()
     {
         m_imageFilter = selectedFilter;
 
-        QPainter painter;
         if (pixelImage)
         {
+            QPainter painter;
             QImage image(g_graphicsView->viewport()->rect().size(), QImage::Format_ARGB32);
             image.fill(Qt::white);
             painter.begin(&image);
@@ -1571,17 +1570,10 @@ void MainWindow::saveImageCurrentView()
         }
         else //SVG
         {
-            QSvgGenerator generator;
-            generator.setFileName(fullFileName);
-            QSize size = g_graphicsView->viewport()->rect().size();
-            generator.setSize(size);
-            generator.setViewBox(QRect(0, 0, size.width(), size.height()));
-            painter.begin(&generator);
-            painter.fillRect(0, 0, size.width(), size.height(), Qt::white);
-            painter.setRenderHint(QPainter::Antialiasing);
-            painter.setRenderHint(QPainter::TextAntialiasing);
-            g_graphicsView->render(&painter);
-            painter.end();
+            const QSize size = g_graphicsView->viewport()->rect().size();
+            if (BandageGraphicsScene::renderToSvg(fullFileName, size,
+                                                  [](QPainter &svgPainter) { g_graphicsView->render(&svgPainter); }))
+                g_memory->rememberedPath = QFileInfo(fullFileName).absolutePath();
         }
     }
 }
@@ -1619,9 +1611,9 @@ void MainWindow::saveImageEntireScene()
 
         m_imageFilter = selectedFilter;
 
-        QPainter painter;
         if (pixelImage)
         {
+            QPainter painter;
             QSize imageSize = g_absoluteZoom * m_scene->sceneRect().size().toSize();
 
             if (imageSize.width() > 32767 || imageSize.height() > 32767)
@@ -1660,18 +1652,12 @@ void MainWindow::saveImageEntireScene()
         }
         else //SVG
         {
-            QSvgGenerator generator;
-            generator.setFileName(fullFileName);
-            QSize size = g_absoluteZoom * m_scene->sceneRect().size().toSize();
-            generator.setSize(size);
-            generator.setViewBox(QRect(0, 0, size.width(), size.height()));
-            painter.begin(&generator);
-            painter.fillRect(0, 0, size.width(), size.height(), Qt::white);
-            painter.setRenderHint(QPainter::Antialiasing);
-            painter.setRenderHint(QPainter::TextAntialiasing);
-            m_scene->setSceneRectangle();
-            m_scene->render(&painter);
-            painter.end();
+            const QSize size = g_absoluteZoom * m_scene->sceneRect().size().toSize();
+            if (BandageGraphicsScene::renderToSvg(fullFileName, size, [this](QPainter &svgPainter) {
+                    m_scene->setSceneRectangle();
+                    m_scene->render(&svgPainter);
+                }))
+                g_memory->rememberedPath = QFileInfo(fullFileName).absolutePath();
         }
 
         g_settings->positionTextNodeCentre = positionTextNodeCentreSettingBefore;

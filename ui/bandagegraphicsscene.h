@@ -20,8 +20,12 @@
 #include "layout/graphlayout.h"
 
 #include <QGraphicsScene>
+#include <functional>
 #include <vector>
 #include <unordered_set>
+
+class QIODevice;
+class QPainter;
 
 class DeBruijnNode;
 class DeBruijnEdge;
@@ -62,6 +66,11 @@ public:
     // does not create another item.
     void addIncidentEdgeGraphics(DeBruijnEdge *edge, AssemblyGraph &graph,
                                  bool requireDrawn = false);
+
+    static bool renderToSvg(const QString &fileName, QSize size,
+                            const std::function<void(QPainter &)> &renderFn);
+    static bool renderToSvg(QIODevice *outputDevice, QSize size,
+                            const std::function<void(QPainter &)> &renderFn);
 
 private:
     void removeGraphicsItemNodes(const std::unordered_set<GraphicsItemNode *> &nodes);
