@@ -19,6 +19,7 @@
 #include "image.h"
 #include "commoncommandlinefunctions.h"
 
+#include "graph/annotationsmanager.h"
 #include "graph/assemblygraph.h"
 
 #include "graphsearch/graphsearch.h"
@@ -103,6 +104,13 @@ int handleImageCmd(QApplication *app,
             writeTextError(err, std::move(E));
             return 1;
         }
+
+        std::vector<search::Query *> shownQueries;
+        for (auto *query : g_graphSearch->queries()) {
+            if (query->isShown())
+                shownQueries.push_back(query);
+        }
+        g_annotationsManager->updateGroupFromHits(g_graphSearch->annotationGroupName(), shownQueries);
     }
 
     auto scope = graph::scope(g_settings->graphScope,
