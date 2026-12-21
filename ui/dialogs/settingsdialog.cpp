@@ -251,6 +251,8 @@ void SettingsDialog::loadOrSaveSettingsToOrFromWidgets(bool setWidgets, Settings
         ui->nodeLengthPerMegabaseManualRadioButton->setChecked(settings->nodeLengthMode != AUTO_NODE_LENGTH);
         ui->positionVisibleRadioButton->setChecked(!settings->positionTextNodeCentre);
         ui->positionCentreRadioButton->setChecked(settings->positionTextNodeCentre);
+        ui->svgTextEditableRadioButton->setChecked(settings->renderTextAsSVGText);
+        ui->svgTextPathsRadioButton->setChecked(!settings->renderTextAsSVGText);
         ui->colorMapCombo->setCurrentIndex(int(settings->colorMap));
     }
     else
@@ -268,6 +270,7 @@ void SettingsDialog::loadOrSaveSettingsToOrFromWidgets(bool setWidgets, Settings
         else
             settings->nodeLengthMode = MANUAL_NODE_LENGTH;
         settings->positionTextNodeCentre = ui->positionCentreRadioButton->isChecked();
+        settings->renderTextAsSVGText = ui->svgTextEditableRadioButton->isChecked();
         settings->colorMap = ColorMap(ui->colorMapCombo->currentIndex());
         settings->nodeColorer->reset();
     }

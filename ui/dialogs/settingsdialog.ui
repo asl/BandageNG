@@ -1996,6 +1996,132 @@ single node style:</string>
         </widget>
        </item>
        <item>
+        <widget class="QWidget" name="svgTextWidget" native="true">
+         <layout class="QHBoxLayout" name="horizontalLayout_svgText">
+          <property name="leftMargin">
+           <number>0</number>
+          </property>
+          <property name="topMargin">
+           <number>0</number>
+          </property>
+          <property name="rightMargin">
+           <number>0</number>
+          </property>
+          <property name="bottomMargin">
+           <number>0</number>
+          </property>
+          <item>
+           <spacer name="horizontalSpacer_svgText_left">
+            <property name="orientation">
+             <enum>Qt::Horizontal</enum>
+            </property>
+            <property name="sizeType">
+             <enum>QSizePolicy::Expanding</enum>
+            </property>
+            <property name="sizeHint" stdset="0">
+             <size>
+              <width>0</width>
+              <height>20</height>
+             </size>
+            </property>
+           </spacer>
+          </item>
+          <item>
+           <widget class="InfoTextWidget" name="svgTextInfoText" native="true">
+            <property name="sizePolicy">
+             <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
+              <horstretch>0</horstretch>
+              <verstretch>0</verstretch>
+             </sizepolicy>
+            </property>
+            <property name="minimumSize">
+             <size>
+              <width>16</width>
+              <height>16</height>
+             </size>
+            </property>
+            <property name="toolTip">
+             <string>When 'Editable text' is selected, saving an image in SVG format writes labels as native SVG &amp;lt;text&amp;gt; elements so they remain selectable and editable in vector graphics editors and browsers (text outlines are omitted in this mode).&lt;br&gt;&lt;br&gt;When 'Outlined paths' is selected, labels in SVG files are converted to vector glyph paths, matching on-screen and PNG/JPEG rendering (including text outlines).</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLabel" name="svgTextLabel">
+            <property name="sizePolicy">
+             <sizepolicy hsizetype="Minimum" vsizetype="Preferred">
+              <horstretch>0</horstretch>
+              <verstretch>0</verstretch>
+             </sizepolicy>
+            </property>
+            <property name="text">
+             <string>SVG text:</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QWidget" name="svgTextRadioWidget" native="true">
+            <layout class="QVBoxLayout" name="verticalLayout_svgText">
+             <property name="spacing">
+              <number>-1</number>
+             </property>
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>0</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>0</number>
+             </property>
+             <item>
+              <widget class="QRadioButton" name="svgTextEditableRadioButton">
+               <property name="focusPolicy">
+                <enum>Qt::StrongFocus</enum>
+               </property>
+               <property name="text">
+                <string>Editable text</string>
+               </property>
+               <property name="checked">
+                <bool>true</bool>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QRadioButton" name="svgTextPathsRadioButton">
+               <property name="focusPolicy">
+                <enum>Qt::StrongFocus</enum>
+               </property>
+               <property name="text">
+                <string>Outlined paths</string>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </widget>
+          </item>
+          <item>
+           <spacer name="horizontalSpacer_svgText_right">
+            <property name="orientation">
+             <enum>Qt::Horizontal</enum>
+            </property>
+            <property name="sizeType">
+             <enum>QSizePolicy::Expanding</enum>
+            </property>
+            <property name="sizeHint" stdset="0">
+             <size>
+              <width>0</width>
+              <height>20</height>
+             </size>
+            </property>
+           </spacer>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
         <spacer name="verticalSpacer_2">
          <property name="orientation">
           <enum>Qt::Vertical</enum>
@@ -4808,6 +4934,8 @@ discrepancy (bases):</string>
   <tabstop>textOutlineColourButton</tabstop>
   <tabstop>positionVisibleRadioButton</tabstop>
   <tabstop>positionCentreRadioButton</tabstop>
+  <tabstop>svgTextEditableRadioButton</tabstop>
+  <tabstop>svgTextPathsRadioButton</tabstop>
   <tabstop>depthEffectOnWidthSpinBox</tabstop>
   <tabstop>depthPowerSpinBox</tabstop>
   <tabstop>randomColourPositiveSaturationSlider</tabstop>

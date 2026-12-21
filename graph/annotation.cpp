@@ -107,13 +107,10 @@ void Annotation::drawDescription(QPainter &painter, GraphicsItemNode &graphicsIt
     auto textPoint = graphicsItemNode.findLocationOnPath(
             reverseComplement ? 1 - annotationCenter : annotationCenter);
     auto qStringText = QString::fromStdString(m_text);
+    if (qStringText.isEmpty())
+        return;
 
-    QPainterPath textPath;
-    QFontMetrics metrics(g_settings->labelFont);
-    double shiftLeft = -metrics.boundingRect(qStringText).width() / 2.0;
-    textPath.addText(shiftLeft, 0.0, g_settings->labelFont, qStringText);
-
-    GraphicsItemNode::drawTextPathAtLocation(&painter, textPath, textPoint);
+    GraphicsItemNode::drawTextAtLocation(&painter, QStringList{qStringText}, textPoint);
 }
 
 BedBlockView::BedBlockView(double widthMultiplier, const QColor &color, const std::vector<bed::Block> &blocks)
