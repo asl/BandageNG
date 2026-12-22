@@ -109,13 +109,7 @@ void PathSpecifyDialog::checkPathValidity()
 
 void PathSpecifyDialog::setPathValidityUiElements(bool pathValid)
 {
-    QPixmap tickCross;
-    if (pathValid)
-        tickCross = QPixmap(":/icons/tick-128.png");
-    else
-        tickCross = QPixmap(":/icons/cross-128.png");
-    tickCross.setDevicePixelRatio(devicePixelRatio()); //This is a workaround for a Qt bug.  Can possibly remove in the future.  https://bugreports.qt.io/browse/QTBUG-46846
-    ui->tickCrossLabel->setPixmap(tickCross);
+    ui->tickCrossLabel->setPixmap(QPixmap(pathValid ? ":/icons/tick-128.png" : ":/icons/cross-128.png"));
 
     ui->copyButton->setEnabled(pathValid);
     ui->saveButton->setEnabled(pathValid);

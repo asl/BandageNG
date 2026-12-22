@@ -110,14 +110,18 @@ message(STATUS "Building Bandage-NG version ${PROJECT_VERSION}")
 add_compile_definitions(APP_VERSION="${PROJECT_VERSION}")
 
 add_subdirectory(thirdparty)
-include_directories(thirdparty)
 
 include(FetchContent)
 # Lexy for GFA parser
-FetchContent_Declare(lexy URL https://lexy.foonathan.net/download/lexy-src.zip)
+FetchContent_Declare(lexy URL https://lexy.foonathan.net/download/lexy-src.zip EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(lexy)
 # CLI11 for cmdline parsing
-FetchContent_Declare(cli11 GIT_REPOSITORY https://github.com/CLIUtils/CLI11 GIT_TAG v2.4.2)
+FetchContent_Declare(
+    cli11
+    URL "https://github.com/CLIUtils/CLI11/archive/refs/tags/v2.4.2.tar.gz"
+    URL_HASH SHA256=f2d893a65c3b1324c50d4e682c0cdc021dd0477ae2c048544f39eed6654b699a
+    EXCLUDE_FROM_ALL
+)
 FetchContent_MakeAvailable(cli11)
 
 # Logan .zst needs decompress only. Keep zstd's ASM fast path where supported;
@@ -137,8 +141,10 @@ set(ZSTD_LEGACY_SUPPORT OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
     zstd
     URL "https://github.com/facebook/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz"
+    URL_HASH SHA256=2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     SOURCE_SUBDIR build/cmake
+    EXCLUDE_FROM_ALL
 )
 FetchContent_MakeAvailable(zstd)
 
@@ -148,6 +154,7 @@ set(CMAKE_AUTOUIC ON)
 
 add_library(BandageLayout STATIC layout/graphlayoutworker.cpp layout/io.cpp layout/graphlayout.cpp)
 target_link_libraries(BandageLayout PRIVATE OGDF Qt6::Concurrent Qt6::Gui Qt6::Widgets)
+target_include_directories(BandageLayout PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty")
 
 add_library(BandageIo STATIC
         io/gfa.cpp
@@ -156,13 +163,15 @@ add_library(BandageIo STATIC
         io/cigar.cpp
         io/gaf.cpp
         io/filedownloader.cpp)
-target_link_libraries(BandageIo PRIVATE Qt6::Gui Qt6::Widgets Qt6::Network foonathan::lexy)
+target_link_libraries(BandageIo PRIVATE Qt6::Gui Qt6::Network foonathan::lexy)
+target_include_directories(BandageIo PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty")
 
-# FIXME: Untagle this
-include_directories(ui)
 add_library(BandageLib STATIC ${LIB_SOURCES} ${FORMS} graphsearch/graphsearchers.cpp)
 target_link_libraries(BandageLib PRIVATE BandageLayout BandageIo llvmSupport Qt6::Concurrent Qt6::Widgets Qt6::Svg Qt6::Network ${bandage_zlib})
-target_include_directories(BandageLib INTERFACE ".")
+target_include_directories(BandageLib
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty"
+    INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}"
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/ui")
 
 target_link_libraries(BandageLib PRIVATE libzstd_static)
 # On windows and macos this is needed
@@ -172,7 +181,7 @@ add_library(BandageCLI STATIC ${CLI_SOURCES})
 target_link_libraries(BandageCLI PRIVATE BandageLib CLI11::CLI11 Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Svg)
 
 add_executable(BandageNG program/main.cpp ${RESOURCES})
-target_link_libraries(BandageNG BandageCLI BandageLib CLI11::CLI11 Qt6::Core Qt6::Widgets Qt6::Concurrent ${bandage_zlib})
+target_link_libraries(BandageNG PRIVATE BandageCLI BandageLib CLI11::CLI11 Qt6::Widgets)
 
 if (APPLE)
   set_target_properties(BandageNG PROPERTIES
