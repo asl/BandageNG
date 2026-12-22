@@ -106,6 +106,47 @@ public:
         return text.left(comma + 1) + " " + completion;
     }
 };
+
+template <typename Value>
+void setupPrefixCompleter(QLineEdit *lineEdit,
+                          const tsl::htrie_map<char, Value> &map,
+                          const QString &label) {
+    auto *matched = new QStringListModel(lineEdit);
+    auto *completer = new CommaSeparatedCompleter(matched, lineEdit);
+    completer->setCompletionMode(QCompleter::UnfilteredPopupCompletion);
+    lineEdit->setCompleter(completer);
+
+    QObject::connect(lineEdit, &QLineEdit::textEdited,
+                     [matched, &map, label](const QString &text) {
+                         if (map.empty()) {
+                             matched->setStringList({});
+                             return;
+                         }
+
+                         QStringList res;
+                         int comma = text.lastIndexOf(',');
+                         QString prefix = comma >= 0 ? text.mid(comma + 1).trimmed() : text;
+
+                         auto prefix_range = map.equal_prefix_range(prefix.toStdString());
+                         size_t sz = std::distance(prefix_range.first, prefix_range.second);
+                         if (sz > 1000) {
+                             res << "Too many " + label + " to show";
+                         } else {
+                             std::string key;
+                             for (auto it = prefix_range.first; it != prefix_range.second; ++it) {
+                                 it.key(key);
+                                 res.push_back(QString::fromLatin1(key.data(), int(key.size())));
+                             }
+                         }
+
+                         if (res.empty())
+                             res << "No " + label + " matching prefix";
+
+                         res.sort();
+
+                         matched->setStringList(res);
+                     });
+}
 }
 
 MainWindow::MainWindow(QString fileToLoadOnStartup, bool drawGraphAfterLoad) :
@@ -152,6 +193,11 @@ MainWindow::MainWindow(QString fileToLoadOnStartup, bool drawGraphAfterLoad) :
     ui->bedButton->setContent(ui->bedLoadWidget);
     ui->annotationsButton->setContent(ui->annotationsListWidget);
     ui->graphSearchDetailsButton->setContent(ui->graphSearchDetailsWidget);
+
+    setupPrefixCompleter(ui->pathSelectionLineEdit, g_assemblyGraph->m_deBruijnGraphPaths, "paths");
+    setupPrefixCompleter(ui->pathSelectionLineEdit2, g_assemblyGraph->m_deBruijnGraphPaths, "paths");
+    setupPrefixCompleter(ui->walkSelectionLineEdit, g_assemblyGraph->m_deBruijnGraphWalks, "walks");
+    setupPrefixCompleter(ui->walkSelectionLineEdit2, g_assemblyGraph->m_deBruijnGraphWalks, "walks");
 
     //If this is a Mac, change the 'Delete' shortcuts to 'Backspace' instead.
 #ifdef Q_OS_MAC
@@ -305,6 +351,13 @@ void MainWindow::cleanUp() {
     ui->csvComboBox->setEnabled(false);
     g_settings->displayNodeCsvDataCol = 0;
 
+    ui->pathSelectionLineEdit->clear();
+    ui->pathSelectionLineEdit2->clear();
+    ui->pathSelectionPositionLineEdit->clear();
+    ui->walkSelectionLineEdit->clear();
+    ui->walkSelectionLineEdit2->clear();
+    ui->walkSelectionPositionLineEdit->clear();
+
     switchColourScheme(RANDOM_COLOURS);
 }
 
@@ -426,11 +479,6 @@ void MainWindow::loadGraph(QString fullFileName) {
                 // to the default of 'Random colours'.
                 if (!customColours && ui->coloursComboBox->currentIndex() == 6)
                     ui->coloursComboBox->setCurrentIndex(0);
-
-                setupPathSelectionLineEdit(ui->pathSelectionLineEdit);
-                setupPathSelectionLineEdit(ui->pathSelectionLineEdit2);
-                setupWalkSelectionLineEdit(ui->walkSelectionLineEdit);
-                setupWalkSelectionLineEdit(ui->walkSelectionLineEdit2);
     });
     connect(watcher, SIGNAL(finished()), progress, SLOT(deleteLater()));
     connect(watcher, SIGNAL(finished()), watcher, SLOT(deleteLater()));
@@ -497,8 +545,6 @@ void MainWindow::loadGraphPaths(QString fullFileName) {
     // FIXME: ugly!
     g_assemblyGraph->determineGraphInfo();
     displayGraphDetails();
-    setupPathSelectionLineEdit(ui->pathSelectionLineEdit);
-    setupPathSelectionLineEdit(ui->pathSelectionLineEdit2);
 }
 
 void MainWindow::loadGraphLinks(QString fullFileName) {
@@ -1010,87 +1056,6 @@ void MainWindow::setWalkSelectionWidgetVisibility(bool visible)
     ui->walkSelectionInfoText->setVisible(visible);
     ui->walkSelectionLabel->setVisible(visible);
     ui->walkSelectionLineEdit->setVisible(visible);
-}
-
-void MainWindow::setupPathSelectionLineEdit(QLineEdit *lineEdit) {
-    lineEdit->clear();
-
-    if (g_assemblyGraph->m_deBruijnGraphPaths.empty())
-        return;
-
-    auto *matchedPaths = new QStringListModel(this);
-    auto *completer = new CommaSeparatedCompleter(matchedPaths);
-    completer->setCompletionMode(QCompleter::UnfilteredPopupCompletion);
-    lineEdit->setCompleter(completer);
-
-    connect(lineEdit, &QLineEdit::textEdited,
-            [matchedPaths](const QString &text) {
-                QStringList res;
-                int comma = text.lastIndexOf(',');
-                QString prefix = comma >= 0 ? text.mid(comma + 1).trimmed() : text;
-
-                auto prefix_range = g_assemblyGraph->m_deBruijnGraphPaths.equal_prefix_range(prefix.toStdString());
-                size_t sz = std::distance(prefix_range.first, prefix_range.second);
-                if (sz > 1000) {
-                    res << "Too many paths to show";
-                } else {
-                    std::string key;
-                    for (auto it = prefix_range.first; it != prefix_range.second; ++it) {
-                        it.key(key);
-                        res.push_back(QString::fromLatin1(key.data(), int(key.size())));
-                    }
-                }
-
-                if (res.empty())
-                    res << "No paths matching prefix";
-
-                res.sort();
-
-                matchedPaths->setStringList(res);
-            });
-
-    lineEdit->setEnabled(true);
-}
-
-// FIXME: dedup with path search
-void MainWindow::setupWalkSelectionLineEdit(QLineEdit *lineEdit) {
-    lineEdit->clear();
-
-    if (g_assemblyGraph->m_deBruijnGraphWalks.empty())
-        return;
-
-    auto *matchedPaths = new QStringListModel(this);
-    auto *completer = new CommaSeparatedCompleter(matchedPaths);
-    completer->setCompletionMode(QCompleter::UnfilteredPopupCompletion);
-    lineEdit->setCompleter(completer);
-
-    connect(lineEdit, &QLineEdit::textEdited,
-            [matchedPaths](const QString &text) {
-                QStringList res;
-                int comma = text.lastIndexOf(',');
-                QString prefix = comma >= 0 ? text.mid(comma + 1).trimmed() : text;
-
-                auto prefix_range = g_assemblyGraph->m_deBruijnGraphWalks.equal_prefix_range(prefix.toStdString());
-                size_t sz = std::distance(prefix_range.first, prefix_range.second);
-                if (sz > 1000) {
-                    res << "Too many walks to show";
-                } else {
-                    std::string key;
-                    for (auto it = prefix_range.first; it != prefix_range.second; ++it) {
-                        it.key(key);
-                        res.push_back(QString::fromLatin1(key.data(), int(key.size())));
-                    }
-                }
-
-                if (res.empty())
-                    res << "No walks matching prefix";
-
-                res.sort();
-
-                matchedPaths->setStringList(res);
-            });
-
-    lineEdit->setEnabled(true);
 }
 
 
@@ -1903,10 +1868,46 @@ void MainWindow::selectUserSpecifiedNodes()
     doSelectNodes(nodesToSelect, nodesNotInGraph);
 }
 
-void MainWindow::selectPathNodes() {
-    std::vector<QString> nodesNotInGraph;
+void MainWindow::selectNodesFromPath(const Path &path, const QString &posText,
+                                       const QString &kindLabel, bool recolor) {
     std::vector<OrientedNode> nodesToSelect;
 
+    if (posText.isEmpty()) {
+        for (OrientedNode node : path.nodes())
+            nodesToSelect.push_back(node);
+    } else {
+        bool ok = true;
+        auto posParts = posText.split(":");
+        if (posParts.size() != 1 && posParts.size() != 2) {
+            QMessageBox::information(this, "Invalid position",
+                                     "Invalid " + kindLabel + " position: " + posText);
+            return;
+        }
+
+        int startPos = posParts.front().toInt(&ok);
+        if (!ok) {
+            QMessageBox::information(this, "Invalid position",
+                                     "Invalid " + kindLabel + " position: " + posParts.front());
+            return;
+        }
+
+        int endPos = startPos;
+        if (posParts.size() == 2) {
+            endPos = posParts.back().toInt(&ok);
+            if (!ok) {
+                QMessageBox::information(this, "Invalid position",
+                                         "Invalid " + kindLabel + " position: " + posParts.back());
+                return;
+            }
+        }
+
+        nodesToSelect = path.getNodesAt(startPos, endPos);
+    }
+
+    doSelectNodes(nodesToSelect, {}, recolor);
+}
+
+void MainWindow::selectPathNodes() {
     QString pathName = ui->pathSelectionLineEdit2->displayText();
     auto pathIt = g_assemblyGraph->m_deBruijnGraphPaths.find(pathName.toStdString());
     if (pathIt == g_assemblyGraph->m_deBruijnGraphPaths.end()) {
@@ -1914,46 +1915,11 @@ void MainWindow::selectPathNodes() {
         return;
     }
 
-    const Path &p = *pathIt;
-
-    QString posText = ui->pathSelectionPositionLineEdit->text();
-    if (posText.isEmpty()) {
-        for (OrientedNode node : p.nodes())
-            nodesToSelect.push_back(node);
-    } else {
-        bool ok = true;
-        auto posParts = posText.split(":");
-        if (posParts.size() != 1 && posParts.size() != 2) {
-            QMessageBox::information(this, "Invalid position", "Invalid path position: " + posText);
-            return;
-        }
-
-        int startPos = posParts.front().toInt(&ok);
-        if (!ok) {
-            QMessageBox::information(this, "Invalid position", "Invalid path position: " + posParts.front());
-            return;
-        }
-
-        int endPos = startPos;
-        if (posParts.size() == 2) {
-            endPos = posParts.back().toInt(&ok);
-            if (!ok) {
-                QMessageBox::information(this, "Invalid position", "Invalid path position: " + posParts.back());
-                return;
-            }
-        }
-
-        nodesToSelect = p.getNodesAt(startPos, endPos);
-    }
-
-    doSelectNodes(nodesToSelect, nodesNotInGraph, ui->pathSelectionRecolorRadioButton->isChecked());
+    selectNodesFromPath(*pathIt, ui->pathSelectionPositionLineEdit->text(), "path",
+                        ui->pathSelectionRecolorRadioButton->isChecked());
 }
 
-// FIXME: deduplicate
 void MainWindow::selectWalkNodes() {
-    std::vector<QString> nodesNotInGraph;
-    std::vector<OrientedNode> nodesToSelect;
-
     QString walkName = ui->walkSelectionLineEdit2->displayText();
     auto walkIt = g_assemblyGraph->m_deBruijnGraphWalks.find(walkName.toStdString());
     if (walkIt == g_assemblyGraph->m_deBruijnGraphWalks.end()) {
@@ -1961,39 +1927,8 @@ void MainWindow::selectWalkNodes() {
         return;
     }
 
-    const auto &p = *walkIt;
-
-    QString posText = ui->walkSelectionPositionLineEdit->text();
-    if (posText.isEmpty()) {
-        for (OrientedNode node : p.walk.nodes())
-            nodesToSelect.push_back(node);
-    } else {
-        bool ok = true;
-        auto posParts = posText.split(":");
-        if (posParts.size() != 1 && posParts.size() != 2) {
-            QMessageBox::information(this, "Invalid position", "Invalid sequence walk position: " + posText);
-            return;
-        }
-
-        int startPos = posParts.front().toInt(&ok);
-        if (!ok) {
-            QMessageBox::information(this, "Invalid position", "Invalid sequence walk position: " + posParts.front());
-            return;
-        }
-
-        int endPos = startPos;
-        if (posParts.size() == 2) {
-            endPos = posParts.back().toInt(&ok);
-            if (!ok) {
-                QMessageBox::information(this, "Invalid position", "Invalid sequence walk position: " + posParts.back());
-                return;
-            }
-        }
-
-        nodesToSelect = p.walk.getNodesAt(startPos, endPos);
-    }
-
-    doSelectNodes(nodesToSelect, nodesNotInGraph, ui->walkSelectionRecolorRadioButton->isChecked());
+    selectNodesFromPath(walkIt->walk, ui->walkSelectionPositionLineEdit->text(), "sequence walk",
+                        ui->walkSelectionRecolorRadioButton->isChecked());
 }
 
 
@@ -2105,56 +2040,24 @@ void MainWindow::setUiState(UiState uiState)
 {
     m_uiState = uiState;
 
-    // FIXME: simplify the code below!
-    switch (uiState)
-    {
-    case NO_GRAPH_LOADED:
-        ui->graphDetailsWidget->setEnabled(false);
-        ui->graphDrawingWidget->setEnabled(false);
-        ui->graphDisplayWidget->setEnabled(false);
-        ui->nodeLabelsWidget->setEnabled(false);
-        ui->graphSearchWidget->setEnabled(false);
-        ui->bedWidget->setEnabled(false);
-        ui->annotationSelectorWidget->setEnabled(false);
-        ui->selectionScrollAreaWidgetContents->setEnabled(false);
-        ui->actionLoad_CSV->setEnabled(false);
-        ui->actionLoad_layout->setEnabled(false);
-        ui->actionLoad_paths->setEnabled(false);
-        ui->actionLoad_links->setEnabled(false);
-        ui->actionExport_layout->setEnabled(false);
-        break;
-    case GRAPH_LOADED:
-        ui->graphDetailsWidget->setEnabled(true);
-        ui->graphDrawingWidget->setEnabled(true);
-        ui->graphDisplayWidget->setEnabled(false);
-        ui->nodeLabelsWidget->setEnabled(false);
-        ui->graphSearchWidget->setEnabled(true);
-        ui->bedWidget->setEnabled(true);
-        ui->annotationSelectorWidget->setEnabled(true);
-        ui->selectionScrollAreaWidgetContents->setEnabled(true);
-        ui->actionLoad_CSV->setEnabled(true);
-        ui->actionLoad_layout->setEnabled(true);
-        ui->actionLoad_paths->setEnabled(true);
-        ui->actionLoad_links->setEnabled(true);
-        ui->actionExport_layout->setEnabled(false);
-        break;
-    case GRAPH_DRAWN:
-        ui->graphDetailsWidget->setEnabled(true);
-        ui->graphDrawingWidget->setEnabled(true);
-        ui->graphDisplayWidget->setEnabled(true);
-        ui->nodeLabelsWidget->setEnabled(true);
-        ui->graphSearchWidget->setEnabled(true);
-        ui->bedWidget->setEnabled(true);
-        ui->annotationSelectorWidget->setEnabled(true);
-        ui->selectionScrollAreaWidgetContents->setEnabled(true);
-        ui->actionZoom_to_selection->setEnabled(true);
-        ui->actionLoad_CSV->setEnabled(true);
-        ui->actionLoad_layout->setEnabled(true);
-        ui->actionLoad_paths->setEnabled(true);
-        ui->actionLoad_links->setEnabled(true);
-        ui->actionExport_layout->setEnabled(true);
-        break;
-    }
+    const bool loaded = (uiState != NO_GRAPH_LOADED);
+    const bool drawn = (uiState == GRAPH_DRAWN);
+
+    ui->graphDetailsWidget->setEnabled(loaded);
+    ui->graphDrawingWidget->setEnabled(loaded);
+    ui->graphSearchWidget->setEnabled(loaded);
+    ui->bedWidget->setEnabled(loaded);
+    ui->annotationSelectorWidget->setEnabled(loaded);
+    ui->selectionScrollAreaWidgetContents->setEnabled(loaded);
+    ui->actionLoad_CSV->setEnabled(loaded);
+    ui->actionLoad_layout->setEnabled(loaded);
+    ui->actionLoad_paths->setEnabled(loaded);
+    ui->actionLoad_links->setEnabled(loaded);
+
+    ui->graphDisplayWidget->setEnabled(drawn);
+    ui->nodeLabelsWidget->setEnabled(drawn);
+    ui->actionZoom_to_selection->setEnabled(drawn);
+    ui->actionExport_layout->setEnabled(drawn);
 }
 
 
@@ -2827,7 +2730,8 @@ void MainWindow::exportGraphLayout() {
         layout::io::save(fullFileName, layout);
 }
 
-void MainWindow::showPathListDialog() {
+template <typename Dialog>
+void MainWindow::showNodeListDialog() {
     std::vector<OrientedNode> selectedNodes;
     for (OrientedNode node : m_scene->getSelectedNodes()) {
         selectedNodes.push_back(node);
@@ -2836,20 +2740,14 @@ void MainWindow::showPathListDialog() {
             selectedNodes.push_back(node.reverse());
     }
 
-    PathListDialog pathListDialog(*g_assemblyGraph, selectedNodes, this);
-    pathListDialog.exec();
+    Dialog dialog(*g_assemblyGraph, selectedNodes, this);
+    dialog.exec();
 }
 
-// FIXME: dedup
-void MainWindow::showWalkListDialog() {
-    std::vector<OrientedNode> selectedNodes;
-    for (OrientedNode node : m_scene->getSelectedNodes()) {
-        selectedNodes.push_back(node);
-        // In single mode add also reverse-complements
-        if (!g_settings->doubleMode)
-            selectedNodes.push_back(node.reverse());
-    }
+void MainWindow::showPathListDialog() {
+    showNodeListDialog<PathListDialog>();
+}
 
-    WalkListDialog walkListDialog(*g_assemblyGraph, selectedNodes, this);
-    walkListDialog.exec();
+void MainWindow::showWalkListDialog() {
+    showNodeListDialog<WalkListDialog>();
 }

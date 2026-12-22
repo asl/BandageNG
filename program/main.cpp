@@ -60,8 +60,6 @@ using SubCmd = std::variant<std::monostate,
                             LayoutCmd>;
 
 static SubCmd parseCmdLine(CLI::App &app, int argc, char *argv[]) {
-    SubCmd subcmd;
-
     app.description(getBandageTitleAsciiArt() + '\n' +
                     "Version: " + APP_VERSION + '\n');
     app.set_version_flag("--version", APP_VERSION);
@@ -99,26 +97,20 @@ static SubCmd parseCmdLine(CLI::App &app, int argc, char *argv[]) {
 
     app.parse(argc, argv);
 
-    if (app.got_subcommand(load)) {
-        g_memory->commandLineCommand = BANDAGE_LOAD; // FIXME: not needed
-        subcmd = loadCmd;
-    } else if (app.got_subcommand(image)) {
-        g_memory->commandLineCommand = BANDAGE_IMAGE; // FIXME: not needed
-        subcmd = imageCmd;
-    } else if (app.got_subcommand(info)) {
-        g_memory->commandLineCommand = BANDAGE_INFO; // FIXME: not needed
-        subcmd = infoCmd;
-    } else if (app.got_subcommand(reduce)) {
-        g_memory->commandLineCommand = BANDAGE_REDUCE; // FIXME: not needed
-        subcmd = reduceCmd;
-    } else if (app.got_subcommand(qp)) {
-        g_memory->commandLineCommand = BANDAGE_QUERY_PATHS; // FIXME: not needed
-        subcmd = qpCmd;
-    } else if (app.got_subcommand(la)) {
-        subcmd = laCmd;
-    }
+    if (app.got_subcommand(load))
+        return loadCmd;
+    if (app.got_subcommand(image))
+        return imageCmd;
+    if (app.got_subcommand(info))
+        return infoCmd;
+    if (app.got_subcommand(reduce))
+        return reduceCmd;
+    if (app.got_subcommand(qp))
+        return qpCmd;
+    if (app.got_subcommand(la))
+        return laCmd;
 
-    return subcmd;
+    return std::monostate{};
 }
 
 static void chooseQtPlatform(const CLI::App &app, const SubCmd &cmd) {
