@@ -33,9 +33,25 @@
 #include <QTransform>
 #include <QPainterPathStroker>
 #include <QPainter>
+#include <QPaintEngine>
 #include <QPen>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+#include <QPainterStateGuard>
+using PainterStateGuard = QPainterStateGuard;
+#else
+class PainterStateGuard {
+public:
+    explicit PainterStateGuard(QPainter *painter) : m_painter(painter) { m_painter->save(); }
+    ~PainterStateGuard() { m_painter->restore(); }
+    PainterStateGuard(const PainterStateGuard &) = delete;
+    PainterStateGuard &operator=(const PainterStateGuard &) = delete;
+private:
+    QPainter *m_painter;
+};
+#endif
 #include <QMessageBox>
 #include <QFontMetrics>
+#include <QFontMetricsF>
 #include <QSize>
 
 #include <set>
@@ -225,27 +241,16 @@ void GraphicsItemNode::paint(QPainter *painter, const QStyleOptionGraphicsItem *
     if (anyNodeDisplayText())
     {
         QStringList nodeText = getNodeText();
-        QPainterPath textPath;
-
-        QFontMetrics metrics(g_settings->labelFont);
-        double fontHeight = metrics.ascent();
-
-        for (int i = 0; i < nodeText.size(); ++i)
+        if (!nodeText.isEmpty())
         {
-            const QString& text = nodeText.at(i);
-            int stepsUntilLast = nodeText.size() - 1 - i;
-            double shiftLeft = -metrics.boundingRect(text).width() / 2.0;
-            textPath.addText(shiftLeft, -stepsUntilLast * fontHeight, g_settings->labelFont, text);
+            std::vector<QPointF> centres;
+            if (g_settings->positionTextNodeCentre)
+                centres.push_back(getCentre(m_linePoints));
+            else
+                centres = getCentres();
+
+            drawTextAtLocations(painter, nodeText, centres);
         }
-
-        std::vector<QPointF> centres;
-        if (g_settings->positionTextNodeCentre)
-            centres.push_back(getCentre(m_linePoints));
-        else
-            centres = getCentres();
-
-        for (auto &centre : centres)
-            drawTextPathAtLocation(painter, textPath, centre);
     }
 
     // Draw query-hit annotation labels, if appropriate.
@@ -268,8 +273,116 @@ void GraphicsItemNode::paint(QPainter *painter, const QStyleOptionGraphicsItem *
 }
 
 
+static bool shouldRenderSvgText(const QPainter *painter)
+{
+    return g_settings->renderTextAsSVGText &&
+           painter != nullptr &&
+           painter->paintEngine() != nullptr &&
+           painter->paintEngine()->type() == QPaintEngine::SVG;
+}
+
+static QFont prepareSvgFont(const QFont &baseFont)
+{
+    QFont font(baseFont);
+    if (font.family().isEmpty() || font.family().startsWith('.')) {
+        font.setFamily(QStringLiteral("Helvetica"));
+        font.setStyleHint(QFont::SansSerif);
+    }
+    font.setHintingPreference(QFont::PreferNoHinting);
+    return font;
+}
+
+static void drawSvgTextAtLocation(QPainter *painter, const QStringList &lines, QPointF centre)
+{
+    PainterStateGuard saver(painter);
+
+    const double zoom = (g_absoluteZoom == 0.0) ? 1.0 : g_absoluteZoom;
+    const double zoomAdjustment = 1.0 / (1.0 + ((zoom - 1.0) * g_settings->textZoomScaleFactor));
+    const double rotation = g_graphicsView ? g_graphicsView->getRotation() : 0.0;
+
+    painter->translate(centre);
+    painter->rotate(-rotation);
+    painter->scale(zoomAdjustment, zoomAdjustment);
+
+    QFont svgFont = prepareSvgFont(g_settings->labelFont);
+    const int dpi = (painter->device() && painter->device()->logicalDpiY() > 0)
+            ? painter->device()->logicalDpiY()
+            : 72;
+    double basePointSize = svgFont.pointSizeF();
+    if (basePointSize <= 0.0)
+        basePointSize = svgFont.pixelSize() > 0 ? svgFont.pixelSize() * 72.0 / dpi : 12.0;
+
+    const QTransform t = painter->worldTransform();
+    const bool isUniformUpright =
+            qFuzzyIsNull(t.m13()) && qFuzzyIsNull(t.m23()) && qFuzzyCompare(t.m33(), 1.0) &&
+            std::abs(t.m12()) <= 1e-6 && std::abs(t.m21()) <= 1e-6 &&
+            t.m11() > 0.0 && std::abs(t.m11() - t.m22()) <= 1e-4 * t.m11();
+    if (isUniformUpright && basePointSize * t.m11() >= 1.0) {
+        svgFont.setPointSizeF(basePointSize * t.m11());
+        painter->setWorldTransform(QTransform::fromTranslate(t.dx(), t.dy()));
+    } else {
+        svgFont.setPointSizeF(basePointSize);
+    }
+
+    const QFontMetricsF metrics(svgFont, painter->device());
+    const double lineStep = metrics.lineSpacing();
+    const double firstBaselineY = (metrics.ascent() - metrics.descent() - (lines.size() - 1) * lineStep) / 2.0;
+
+    painter->setFont(svgFont);
+    painter->setPen(g_settings->textColour);
+    for (int i = 0; i < lines.size(); ++i) {
+        const QString &line = lines.at(i);
+        if (line.isEmpty())
+            continue;
+        painter->drawText(QPointF(-metrics.horizontalAdvance(line) / 2.0, firstBaselineY + i * lineStep), line);
+    }
+}
+
+void GraphicsItemNode::drawTextAtLocations(QPainter *painter, const QStringList &lines,
+                                           const std::vector<QPointF> &centres)
+{
+    if (painter == nullptr || lines.isEmpty() || centres.empty())
+        return;
+
+    bool hasNonEmptyLine = false;
+    for (const QString &line : lines) {
+        if (!line.isEmpty()) {
+            hasNonEmptyLine = true;
+            break;
+        }
+    }
+    if (!hasNonEmptyLine)
+        return;
+
+    if (shouldRenderSvgText(painter)) {
+        for (const QPointF &centre : centres)
+            drawSvgTextAtLocation(painter, lines, centre);
+        return;
+    }
+
+    QPainterPath textPath;
+    QFontMetrics metrics(g_settings->labelFont);
+    const double fontHeight = metrics.ascent();
+    for (int i = 0; i < lines.size(); ++i) {
+        const QString &text = lines.at(i);
+        const int stepsUntilLast = lines.size() - 1 - i;
+        const double shiftLeft = -metrics.boundingRect(text).width() / 2.0;
+        textPath.addText(shiftLeft, -stepsUntilLast * fontHeight, g_settings->labelFont, text);
+    }
+
+    for (const QPointF &centre : centres)
+        drawTextPathAtLocation(painter, textPath, centre);
+}
+
+void GraphicsItemNode::drawTextAtLocation(QPainter *painter, const QStringList &lines, QPointF centre)
+{
+    drawTextAtLocations(painter, lines, {centre});
+}
+
 void GraphicsItemNode::drawTextPathAtLocation(QPainter *painter, const QPainterPath &textPath, QPointF centre)
 {
+    PainterStateGuard saver(painter);
+
     QRectF textBoundingRect = textPath.boundingRect();
     double textHeight = textBoundingRect.height();
     QPointF offset(0.0, textHeight / 2.0);
@@ -279,10 +392,10 @@ void GraphicsItemNode::drawTextPathAtLocation(QPainter *painter, const QPainterP
         zoom = 1.0;
 
     double zoomAdjustment = 1.0 / (1.0 + ((zoom - 1.0) * g_settings->textZoomScaleFactor));
-    double inverseZoomAdjustment = 1.0 / zoomAdjustment;
+    const double rotation = g_graphicsView ? g_graphicsView->getRotation() : 0.0;
 
     painter->translate(centre);
-    painter->rotate(-g_graphicsView->getRotation());
+    painter->rotate(-rotation);
     painter->scale(zoomAdjustment, zoomAdjustment);
     painter->translate(offset);
 
@@ -297,10 +410,6 @@ void GraphicsItemNode::drawTextPathAtLocation(QPainter *painter, const QPainterP
     }
 
     painter->fillPath(textPath, QBrush(g_settings->textColour));
-    painter->translate(-offset);
-    painter->scale(inverseZoomAdjustment, inverseZoomAdjustment);
-    painter->rotate(g_graphicsView->getRotation());
-    painter->translate(-centre);
 }
 
 QPainterPath GraphicsItemNode::shape() const

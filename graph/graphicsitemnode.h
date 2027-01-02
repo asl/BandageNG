@@ -64,6 +64,8 @@ public:
                               double depthEffectOnWidth,
                               double averageNodeWidth);
     static void drawTextPathAtLocation(QPainter *painter, const QPainterPath& textPath, QPointF centre);
+    static void drawTextAtLocation(QPainter *painter, const QStringList &lines, QPointF centre);
+    static void drawTextAtLocations(QPainter *painter, const QStringList &lines, const std::vector<QPointF> &centres);
 
     void mousePressEvent(QGraphicsSceneMouseEvent *event) override;
     void mouseMoveEvent(QGraphicsSceneMouseEvent *event) override;

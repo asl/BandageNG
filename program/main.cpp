@@ -122,22 +122,23 @@ static SubCmd parseCmdLine(CLI::App &app, int argc, char *argv[]) {
 }
 
 static void chooseQtPlatform(const CLI::App &app, const SubCmd &cmd) {
-    // Chose default Qt platform. Some ways of running Bandage require the
-    // normal platform while other command line only ways use the minimal
-    // platform. Frustratingly, Bandage image cannot render text properly with
-    // the minimal platform, so we need to use the full platform if Bandage
-    // image is run with text labels.
-    bool imageWithText = false; //std::holds_alternative<ImageCmd>(cmd) &&
-    //(app.count("--names") || app.count("--lengths") ||
-    //                      app.count("--depth") || app.count("--blasthits"));
+    Q_UNUSED(app);
+    // Choose the default Qt platform on Linux. Windows and macOS always have
+    // a full platform available. For headless CLI subcommands, use "offscreen"
+    // for image export so Fontconfig/FreeType fonts work without a display,
+    // and "minimal" for all other non-GUI subcommands.
     bool guiNeeded = std::holds_alternative<std::monostate>(cmd) ||
-                     std::holds_alternative<LoadCmd>(cmd) || imageWithText;
+                     std::holds_alternative<LoadCmd>(cmd);
 
-    // Only use minimal platform on Linux. Both Windows and MacOS X always have
-    // full platform available (as there is no real headless mode)
 #ifdef Q_OS_LINUX
-    if (!guiNeeded && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
-        qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("minimal"));
+    if (!guiNeeded && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) {
+        const QByteArray platform = std::holds_alternative<ImageCmd>(cmd)
+                ? QByteArrayLiteral("offscreen")
+                : QByteArrayLiteral("minimal");
+        qputenv("QT_QPA_PLATFORM", platform);
+    }
+#else
+    Q_UNUSED(guiNeeded);
 #endif
 }
 

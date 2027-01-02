@@ -8,6 +8,9 @@ if [[ ! -f "$bandagepath" ]]; then
     exit 1
 fi
 
+# Suppress Qt's offscreen font-alias timing diagnostic so strict empty-stderr checks remain clean.
+export QT_LOGGING_RULES="${QT_LOGGING_RULES:+$QT_LOGGING_RULES;}qt.qpa.fonts=false"
+
 passes=0
 fails=0
 
@@ -162,6 +165,10 @@ count_svg_paths() {
     python3 -c 'import sys; print(open(sys.argv[1]).read().count("<path"))' "$1"
 }
 
+count_svg_texts() {
+    python3 -c 'import sys; print(open(sys.argv[1]).read().count("<text"))' "$1"
+}
+
 test_layout_nodes() {
     graph=$1
     flags=$2
@@ -201,6 +208,28 @@ test_svg_paths() {
     rm -f tmp/draw.svg
 }
 
+test_svg_paths_and_texts() {
+    graph=$1
+    flags=$2
+    expected_paths=$3
+    expected_texts=$4
+    stderr=$5
+
+    test_all "$bandagepath image $graph tmp/draw.svg $flags" 0 "" "$stderr"
+    got_paths=$(count_svg_paths tmp/draw.svg)
+    got_texts=$(count_svg_texts tmp/draw.svg)
+    if [[ $got_paths == "$expected_paths" && $got_texts == "$expected_texts" ]]; then
+        passes=$((passes + 1))
+        echo "PASS: $got_paths svg paths, $got_texts svg texts ($graph $flags)"
+    else
+        fails=$((fails + 1))
+        echo "FAIL: svg paths/texts ($graph $flags)"
+        echo "   expected: $expected_paths paths, $expected_texts texts"
+        echo "   actual: $got_paths paths, $got_texts texts"
+    fi
+    rm -f tmp/draw.svg
+}
+
 test_layout_nodes inputs/test.gfa "" 17
 test_layout_nodes inputs/test.gfa "--double" 34
 test_layout_nodes inputs/test.gfa "--linear" 17
@@ -214,6 +243,33 @@ test_svg_paths inputs/test.gfa "" 50 ""
 test_svg_paths inputs/test.gfa "--double" 100 ""
 test_svg_paths inputs/test_draw_corners.gfa "" 11 ""
 test_svg_paths inputs/test_draw_corners.gfa "--double" 18 ""
+test_svg_paths_and_texts inputs/test.gfa "--names" 50 17 ""
+test_svg_paths_and_texts inputs/test.gfa "--names --render-text" 50 17 ""
+test_svg_paths_and_texts inputs/test.gfa "--names --no-render-text" 67 0 ""
+
+test_all "$bandagepath image inputs/test.fastg tmp/hits_text.svg --query inputs/test_queries1.fasta --labelhits" 0 "" ""
+got_hit_texts=$(count_svg_texts tmp/hits_text.svg)
+if grep -q ">test_query_exact</text>" tmp/hits_text.svg && [[ $got_hit_texts -ge 4 ]]; then
+    passes=$((passes + 1))
+    echo "PASS: --labelhits editable svg texts ($got_hit_texts texts)"
+else
+    fails=$((fails + 1))
+    echo "FAIL: --labelhits editable svg texts"
+    echo "   actual texts: $got_hit_texts"
+fi
+rm -f tmp/hits_text.svg
+
+test_all "$bandagepath image inputs/test.fastg tmp/hits_paths.svg --query inputs/test_queries1.fasta --labelhits --no-render-text" 0 "" ""
+got_hit_path_texts=$(count_svg_texts tmp/hits_paths.svg)
+if [[ $got_hit_path_texts == 0 ]]; then
+    passes=$((passes + 1))
+    echo "PASS: --labelhits --no-render-text emits 0 svg texts"
+else
+    fails=$((fails + 1))
+    echo "FAIL: --labelhits --no-render-text emits 0 svg texts"
+    echo "   actual texts: $got_hit_path_texts"
+fi
+rm -f tmp/hits_paths.svg
 
 test_all "$bandagepath image inputs/test.gfa tmp/test.png --double" 0 "" ""
 test_image_height tmp/test.png 1000; rm tmp/test.png

@@ -82,6 +82,7 @@ Settings::Settings()
     textOutline = false;
     antialiasing = true;
     positionTextNodeCentre = false;
+    renderTextAsSVGText = true;
 
     nodeDragging = NEARBY_PIECES;
 

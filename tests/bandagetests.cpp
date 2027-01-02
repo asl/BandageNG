@@ -35,6 +35,7 @@
 #include "layout/graphlayoutworker.h"
 #include "layout/io.h"
 #include "ui/bandagegraphicsscene.h"
+#include "ui/dialogs/settingsdialog.h"
 
 #include "program/settings.h"
 #include "program/memory.h"
@@ -50,12 +51,16 @@
 #include <CLI/CLI.hpp>
 
 #include <QtTest/QtTest>
+#include <QBuffer>
 #include <QDebug>
 #include <QFile>
 #include <QProcess>
+#include <QPushButton>
+#include <QRadioButton>
 #include <QTextStream>
 #include <QTemporaryDir>
 #include <QProgressBar>
+#include <QXmlStreamReader>
 #include "ui/dialogs/myprogressdialog.h"
 
 #include <algorithm>
@@ -202,6 +207,7 @@ private slots:
     void layoutSeedIsStable();
     void layoutMultiComponentInvariants();
     void commandLineSettings();
+    void svgTextRendering();
     void sciNotComparisons();
     void graphEdits();
     void fastgToGfa();
@@ -1498,6 +1504,14 @@ void BandageTests::commandLineSettings() {
     commandLineSettings = QString("--centre").split(" ");
     parseSettings(commandLineSettings);
     QCOMPARE(g_settings->positionTextNodeCentre, true);
+
+    QCOMPARE(g_settings->renderTextAsSVGText, true);
+    commandLineSettings = QString("--no-render-text").split(" ");
+    parseSettings(commandLineSettings);
+    QCOMPARE(g_settings->renderTextAsSVGText, false);
+    commandLineSettings = QString("--render-text").split(" ");
+    parseSettings(commandLineSettings);
+    QCOMPARE(g_settings->renderTextAsSVGText, true);
 
     commandLineSettings = QString("--colour random").split(" ");
     parseSettings(commandLineSettings);
@@ -4606,6 +4620,127 @@ void BandageTests::progressBarRenders() {
     QVERIFY2(filled != empty,
              qPrintable(QString("progress bar not painted: filled=%1 empty=%2")
                                 .arg(filled.name(), empty.name())));
+}
+
+void BandageTests::svgTextRendering() {
+    requireGraphLoad(testFile("test.gfa"));
+    auto scope = graph::Scope::wholeGraph();
+    auto startingNodes = graph::getStartingNodes(*g_assemblyGraph, scope);
+    QVERIFY(bool(startingNodes));
+    g_assemblyGraph->markNodesToDraw(scope, *startingNodes);
+
+    auto layout = GraphLayoutWorker(g_settings->graphLayoutQuality,
+                                    g_settings->linearLayout,
+                                    g_settings->componentSeparation,
+                                    1.333333, 42)
+                          .layoutGraph(*g_assemblyGraph);
+
+    BandageGraphicsScene scene;
+    scene.addGraphicsItemsToScene(*g_assemblyGraph, layout);
+    scene.setSceneRectangle();
+    g_assemblyGraph->recalculateAllNodeWidths(g_settings->averageNodeWidth,
+                                              g_settings->depthPower,
+                                              g_settings->depthEffectOnWidth);
+
+    g_settings->displayNodeNames = true;
+    g_settings->displayNodeLengths = true;
+    g_settings->positionTextNodeCentre = true;
+    g_absoluteZoom = 10.0;
+
+    OrientedNode node1 = graphNode("1+");
+    QVERIFY(node1 != nullptr);
+    auto query = std::make_unique<search::Query>("hit_svg_label", "ACGT");
+    query->addHit(new search::Hit(query.get(), node1, 100.0, 4, 0, 0, 1, 4, 1, 4,
+                                  SciNot(1.0, -10), 10.0));
+    g_settings->defaultQueryHitAnnotationSetting.showText = true;
+    g_annotationsManager->updateGroupFromHits("SVG test hits", {query.get()});
+    const auto *group = g_annotationsManager->findGroupByName("SVG test hits");
+    QVERIFY(group != nullptr);
+    g_settings->annotationsSettings[group->id].showText = true;
+
+    struct SvgStats {
+        bool validXml = false;
+        int textCount = 0;
+        int pathCount = 0;
+        QStringList textPayloads;
+        QString rawSvg;
+    };
+
+    auto renderAndParse = [&](SvgStats &stats) {
+        stats = SvgStats{};
+        QByteArray bytes;
+        QBuffer buffer(&bytes);
+        QVERIFY2(buffer.open(QIODevice::WriteOnly), "Failed to open SVG buffer");
+        QVERIFY(BandageGraphicsScene::renderToSvg(
+                &buffer, QSize(1000, 800),
+                [&](QPainter &painter) { scene.render(&painter); }));
+        buffer.close();
+
+        stats.rawSvg = QString::fromUtf8(bytes);
+        QXmlStreamReader xml(bytes);
+        while (!xml.atEnd()) {
+            const auto token = xml.readNext();
+            if (token == QXmlStreamReader::StartElement) {
+                const auto name = xml.name();
+                if (name == QLatin1String("text")) {
+                    ++stats.textCount;
+                    stats.textPayloads << xml.readElementText(QXmlStreamReader::IncludeChildElements);
+                } else if (name == QLatin1String("path")) {
+                    ++stats.pathCount;
+                }
+            }
+        }
+        stats.validXml = !xml.hasError();
+        if (!stats.validXml)
+            qWarning() << "XML error:" << xml.errorString();
+    };
+
+    // Case A: default editable SVG text
+    QCOMPARE(g_settings->renderTextAsSVGText, true);
+    SvgStats editable;
+    renderAndParse(editable);
+    QVERIFY(editable.validXml);
+    QVERIFY(editable.textCount > 0);
+    QVERIFY(editable.textPayloads.contains(QStringLiteral("1")));
+    QVERIFY(editable.textPayloads.contains(formatIntForDisplay(2060) + " bp"));
+    const bool hasHitLabel = std::any_of(
+            editable.textPayloads.cbegin(), editable.textPayloads.cend(),
+            [](const QString &t) { return t.contains(QLatin1String("hit_svg_label")); });
+    QVERIFY(hasHitLabel);
+    QVERIFY(!editable.rawSvg.contains(QLatin1String(".AppleSystemUIFont")));
+    QVERIFY(editable.rawSvg.contains(QLatin1String("matrix(1,0,0,1,")));
+
+    // Case B: outlined path mode
+    g_settings->renderTextAsSVGText = false;
+    SvgStats paths;
+    renderAndParse(paths);
+    QVERIFY(paths.validXml);
+    QCOMPARE(paths.textCount, 0);
+    QVERIFY(paths.pathCount > editable.pathCount);
+
+    // Case C: SettingsDialog round-trip and Restore defaults
+    g_settings->renderTextAsSVGText = true;
+    SettingsDialog dlg;
+    auto *editableRadio = dlg.findChild<QRadioButton *>(QStringLiteral("svgTextEditableRadioButton"));
+    auto *pathsRadio = dlg.findChild<QRadioButton *>(QStringLiteral("svgTextPathsRadioButton"));
+    auto *restoreButton = dlg.findChild<QPushButton *>(QStringLiteral("restoreDefaultsButton"));
+    QVERIFY(editableRadio != nullptr);
+    QVERIFY(pathsRadio != nullptr);
+    QVERIFY(restoreButton != nullptr);
+
+    dlg.setWidgetsFromSettings();
+    QVERIFY(editableRadio->isChecked());
+    QVERIFY(!pathsRadio->isChecked());
+
+    pathsRadio->setChecked(true);
+    dlg.setSettingsFromWidgets();
+    QCOMPARE(g_settings->renderTextAsSVGText, false);
+
+    restoreButton->click();
+    QVERIFY(editableRadio->isChecked());
+    QVERIFY(!pathsRadio->isChecked());
+    dlg.setSettingsFromWidgets();
+    QCOMPARE(g_settings->renderTextAsSVGText, true);
 }
 
 QTEST_MAIN(BandageTests)

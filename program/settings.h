@@ -160,6 +160,7 @@ public:
     bool textOutline;
     bool antialiasing;
     bool positionTextNodeCentre;
+    bool renderTextAsSVGText;
 
     NodeDragging nodeDragging;
 
