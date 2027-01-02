@@ -195,9 +195,9 @@ namespace gfa {
         line += '\t';
         line += QByteArray(seqId.data(), int(seqId.size()));
         line += '\t';
-        line += QByteArray::number(walk.seqStart);
+        line += QByteArray::number(static_cast<qulonglong>(walk.seqStart));
         line += '\t';
-        line += QByteArray::number(walk.seqEnd);
+        line += QByteArray::number(static_cast<qulonglong>(walk.seqEnd));
         line += '\t';
         for (OrientedNode node : walk.walk.nodes()) {
             line += node.positive() ? '>' : '<';
@@ -213,7 +213,8 @@ namespace gfa {
             if (onlyFullyDrawn && !pathFullyDrawn(it->walk))
                 continue;
             it.key(key);
-            out << getGfaWalkLine(key, *it) << '\n';
+            const std::string &seqId = it->seqId.empty() ? key : it->seqId;
+            out << getGfaWalkLine(seqId, *it) << '\n';
         }
     }
 

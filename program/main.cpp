@@ -30,6 +30,7 @@
 
 #include "command_line/layout.h"
 #include "command_line/load.h"
+#include "command_line/indexgbz.h"
 #include "command_line/info.h"
 #include "command_line/image.h"
 #include "command_line/querypaths.h"
@@ -57,7 +58,8 @@ using SubCmd = std::variant<std::monostate,
                             InfoCmd,
                             ReduceCmd,
                             QueryPathsCmd,
-                            LayoutCmd>;
+                            LayoutCmd,
+                            IndexGbzCmd>;
 
 static SubCmd parseCmdLine(CLI::App &app, int argc, char *argv[]) {
     SubCmd subcmd;
@@ -95,6 +97,10 @@ static SubCmd parseCmdLine(CLI::App &app, int argc, char *argv[]) {
     LayoutCmd laCmd;
     auto *la = addLayoutSubcommand(app, laCmd);
 
+    // "BandageNG index-gbz"
+    IndexGbzCmd indexGbzCmd;
+    auto *indexGbz = addIndexGbzSubcommand(app, indexGbzCmd);
+
     app.footer("Online Bandage help: https://github.com/asl/BandageNG/wiki");
 
     app.parse(argc, argv);
@@ -116,6 +122,8 @@ static SubCmd parseCmdLine(CLI::App &app, int argc, char *argv[]) {
         subcmd = qpCmd;
     } else if (app.got_subcommand(la)) {
         subcmd = laCmd;
+    } else if (app.got_subcommand(indexGbz)) {
+        subcmd = indexGbzCmd;
     }
 
     return subcmd;
@@ -189,6 +197,8 @@ int main(int argc, char *argv[]) {
             return handleQueryPathsCmd(app.get(), cli, command);
         } else  if constexpr (std::is_same_v<T, LayoutCmd>) {
             return handleLayoutCmd(app.get(), cli, command);
+        } else  if constexpr (std::is_same_v<T, IndexGbzCmd>) {
+            return handleIndexGbzCmd(app.get(), cli, command);
         } else {
             // Filter our few incompativle options
             if (cli.count("--query")) {

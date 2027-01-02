@@ -1,0 +1,16 @@
+[package]
+name = "bandage_gbz_ffi"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "bandage_gbz_ffi"
+crate-type = ["staticlib"]
+
+[dependencies]
+gbz = "0.7.1"
+gbz-base = { version = "0.7.1", default-features = false }
+rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
+simple-sds = "0.5.1"
