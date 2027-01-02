@@ -20,7 +20,7 @@
 #include <QTextStream>
 #include <QFile>
 #include <QChar>
-#include <QApplication>
+#include <QCoreApplication>
 #include <QRegularExpression>
 
 namespace utils {
@@ -56,7 +56,7 @@ namespace utils {
 
         QTextStream in(&inputFile);
         while (!in.atEnd()) {
-            QApplication::processEvents();
+            QCoreApplication::processEvents();
 
             QString line = in.readLine();
 
@@ -95,7 +95,7 @@ namespace utils {
 
         QTextStream in(&inputFile);
         while (!in.atEnd()) {
-            QApplication::processEvents();
+            QCoreApplication::processEvents();
 
             QString name = in.readLine().simplified();
             QByteArray sequence = in.readLine().simplified().toLocal8Bit();

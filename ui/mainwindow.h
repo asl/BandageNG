@@ -42,6 +42,7 @@ class GraphicsViewZoom;
 class BandageGraphicsScene;
 class DeBruijnNode;
 class DeBruijnEdge;
+class Path;
 class GraphSearchDialog;
 namespace search {
     class GraphSearch;
@@ -93,8 +94,6 @@ private:
     QString getDefaultImageFileName();
     void setGraphScopeComboBox(GraphScope graphScope);
     void setupQueryComboBox();
-    void setupPathSelectionLineEdit(QLineEdit *lineEdit);
-    void setupWalkSelectionLineEdit(QLineEdit *lineEdit);
     bool checkForImageSave();
 
     void setSelectedNodesWidgetsVisibility(bool visible);
@@ -108,6 +107,10 @@ private:
     static QByteArray makeStringUrlSafe(QByteArray s);
     std::vector<OrientedNode> addComplementaryNodes(std::vector<OrientedNode> nodes);
     void resetNodeContiguityStatus();
+    void selectNodesFromPath(const Path &path, const QString &posText,
+                             const QString &kindLabel, bool recolor);
+    template <typename Dialog>
+    void showNodeListDialog();
 
 private slots:
     void loadGraph(QString fullFileName = "");

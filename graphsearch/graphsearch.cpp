@@ -119,8 +119,8 @@ void GraphSearch::emptyTempDirectory() const {
     QDir tempDirectory(m_tempDirectory.path());
     tempDirectory.setNameFilters(QStringList() << "*.*");
     tempDirectory.setFilter(QDir::Files);
-            foreach(QString dirFile, tempDirectory.entryList())
-            tempDirectory.remove(dirFile);
+    for (const QString &dirFile : tempDirectory.entryList())
+        tempDirectory.remove(dirFile);
 }
 
 QString GraphSearch::cleanQueryName(QString queryName) {

@@ -24,5 +24,4 @@ else()
   set(bandage_zlib zlibstatic PARENT_SCOPE)
 endif()
 
-include_directories(.)
 add_subdirectory(llvm)
